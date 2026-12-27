@@ -6,7 +6,7 @@ After enabling **Settings → Pages → Build and deployment → GitHub Actions*
 
 **Mobile / app URL:** <https://hm07-max.github.io/Cycle_Count/>
 
-To enable Google sign-in, add these repository Actions secrets using the Firebase Web app configuration (the `VITE_FIREBASE_*` values are inserted at build time):
+To enable Google sign-in, add the Firebase Web app configuration as repository Actions **variables** (recommended for public web config) or **secrets**. The workflow checks secrets first, then variables, and inserts the values at build time:
 
 - `VITE_FIREBASE_API_KEY`
 - `VITE_FIREBASE_AUTH_DOMAIN`

@@ -19,7 +19,7 @@ interface FirebaseAuthBundle {
 export class FirebaseAuthConfigurationError extends Error {
   constructor() {
     super(
-      'Firebase sign-in is not configured. Add the VITE_FIREBASE_* settings from .env.example.'
+      'Firebase sign-in is not configured. Set VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, and VITE_FIREBASE_APP_ID in .env.local or GitHub Actions.'
     );
     this.name = 'FirebaseAuthConfigurationError';
   }
