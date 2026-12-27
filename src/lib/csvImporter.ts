@@ -19,15 +19,15 @@ import {
  */
 export const BUNDLED_DC02_FILES = {
   master: {
-    url: '/assets/aistudio/Master_Data_163405eb',
+    url: `${import.meta.env.BASE_URL}assets/aistudio/Master_Data_163405eb`,
     name: 'Master Data (DC02)',
   },
   onHand: {
-    url: '/assets/aistudio/On-Hand_10c71993',
+    url: `${import.meta.env.BASE_URL}assets/aistudio/On-Hand_10c71993`,
     name: 'On-Hand (DC02)',
   },
   zone: {
-    url: '/assets/aistudio/Zone_ac11a7fc',
+    url: `${import.meta.env.BASE_URL}assets/aistudio/Zone_ac11a7fc`,
     name: 'Zone (DC02)',
   },
 } as const;

@@ -32,6 +32,7 @@ import {
   type ZoneRouteRule,
 } from './types';
 import {
+  FirebaseAuthConfigurationError,
   clearAccessToken,
   googleSignIn,
   initAuth,
@@ -376,8 +377,12 @@ export default function App() {
         backoffAttemptRef.current = 0;
         setAutoSyncStatus({ kind: 'active' });
       }
-    } catch {
-      setAuthNotice(t('signInCancelled'));
+    } catch (error) {
+      setAuthNotice(
+        error instanceof FirebaseAuthConfigurationError
+          ? error.message
+          : t('signInCancelled')
+      );
     } finally {
       setIsLoggingIn(false);
     }

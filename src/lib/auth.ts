@@ -1,3 +1,4 @@
+import type { FirebaseOptions } from 'firebase/app';
 import type { Auth, GoogleAuthProvider, User } from 'firebase/auth';
 
 export const WORKSPACE_SCOPES = [
@@ -15,18 +16,39 @@ interface FirebaseAuthBundle {
   firebaseAuth: typeof import('firebase/auth');
 }
 
+export class FirebaseAuthConfigurationError extends Error {
+  constructor() {
+    super(
+      'Firebase sign-in is not configured. Add the VITE_FIREBASE_* settings from .env.example.'
+    );
+    this.name = 'FirebaseAuthConfigurationError';
+  }
+}
+
 let bundlePromise: Promise<FirebaseAuthBundle> | null = null;
+
+function getFirebaseConfig(): FirebaseOptions {
+  const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
+  const authDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN;
+  const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
+  const appId = import.meta.env.VITE_FIREBASE_APP_ID;
+
+  if (!apiKey || !authDomain || !projectId || !appId) {
+    throw new FirebaseAuthConfigurationError();
+  }
+
+  return { apiKey, authDomain, projectId, appId };
+}
 
 async function loadFirebaseAuth(): Promise<FirebaseAuthBundle> {
   if (!bundlePromise) {
     bundlePromise = (async () => {
-      const [{ initializeApp }, firebaseAuth, { default: firebaseConfig }] =
-        await Promise.all([
-          import('firebase/app'),
-          import('firebase/auth'),
-          import('../../firebase-applet-config.json'),
-        ]);
-      const app = initializeApp(firebaseConfig);
+      const firebaseConfig = getFirebaseConfig();
+      const [firebaseApp, firebaseAuth] = await Promise.all([
+        import('firebase/app'),
+        import('firebase/auth'),
+      ]);
+      const app = firebaseApp.initializeApp(firebaseConfig);
       const auth = firebaseAuth.getAuth(app);
       const provider = new firebaseAuth.GoogleAuthProvider();
       WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));

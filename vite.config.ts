@@ -2,11 +2,16 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const basePath = env.VITE_BASE_PATH?.replace(/^\/+|\/+$/g, '') ?? '';
+  const base = basePath ? `/${basePath}/` : '/';
+
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -20,7 +25,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: base,
           name: 'Cycle Count · PDA Warehouse',
           short_name: 'CycleCount',
           description:
@@ -28,23 +33,23 @@ export default defineConfig(() => {
           theme_color: '#183457',
           background_color: '#eef2f6',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${base}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${base}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${base}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -56,7 +61,8 @@ export default defineConfig(() => {
           // Exclude large 17MB CSV datasets from SW precache so install is instant on PDAs.
           globIgnores: ['assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/assets\/aistudio\//],
+          navigateFallbackDenylist: [/\/assets\/aistudio\//],
+          cleanupOutdatedCaches: true,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
