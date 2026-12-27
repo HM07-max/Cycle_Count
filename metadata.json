@@ -1,0 +1,6 @@
+{
+  "name": "نظام الجرد الدوري للمخازن",
+  "description": "تطبيق جرد مخزني يعمل بنظام Offline-First ومربوط مباشرة بـ Google Drive و Google Sheets لإدارة الجولات والمزامنة والتسوية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
