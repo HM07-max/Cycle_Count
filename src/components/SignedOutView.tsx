@@ -1,6 +1,13 @@
-import { ShieldCheck } from 'lucide-react';
+import { KeyRound, ShieldCheck } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
 import { useI18n } from '../i18n';
 import { getOrCreateDeviceId } from '../lib/crypto';
+import {
+  isValidGasExecUrl,
+  pingGasEndpoint,
+  readGasUsersUrl,
+  writeGasUsersUrl,
+} from '../lib/userService';
 import { LanguageToggle } from './pda/LanguageToggle';
 import { WarehouseHeaderMark, WarehouseHeroIllustration } from './WarehouseIcons';
 
@@ -10,6 +17,7 @@ interface SignedOutViewProps {
   notice: string | null;
   canContinueOffline?: boolean;
   onContinueOffline?: () => void;
+  onConnectViaGas?: (gasUrl: string) => void;
 }
 
 export function SignedOutView({
@@ -18,9 +26,37 @@ export function SignedOutView({
   notice,
   canContinueOffline = false,
   onContinueOffline,
+  onConnectViaGas,
 }: SignedOutViewProps) {
   const deviceId = getOrCreateDeviceId();
   const { t } = useI18n();
+
+  const [showPinOnly, setShowPinOnly] = useState(false);
+  const [gasUrlInput, setGasUrlInput] = useState(() => readGasUsersUrl());
+  const [isCheckingGas, setIsCheckingGas] = useState(false);
+  const [gasError, setGasError] = useState<string | null>(null);
+
+  const handlePinOnlySubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setGasError(null);
+    const trimmed = gasUrlInput.trim();
+    if (!isValidGasExecUrl(trimmed)) {
+      setGasError(t('pinOnlyInvalidUrl'));
+      return;
+    }
+    setIsCheckingGas(true);
+    try {
+      const ping = await pingGasEndpoint(trimmed);
+      if (!ping.ok) {
+        setGasError(ping.error || t('pinOnlyInvalidUrl'));
+        return;
+      }
+      writeGasUsersUrl(trimmed);
+      onConnectViaGas?.(trimmed);
+    } finally {
+      setIsCheckingGas(false);
+    }
+  };
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#eef2f6] sm:p-6">
@@ -85,6 +121,63 @@ export function SignedOutView({
             </svg>
             <span>{isSigningIn ? t('signingIn') : t('signInWithGoogle')}</span>
           </button>
+
+          {onConnectViaGas && (
+            <div className="mt-3 w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPinOnly((v) => !v);
+                  setGasError(null);
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#1f68d8] bg-[#eff6ff] px-4 text-xs font-bold text-[#183457] transition-colors hover:bg-[#dbeafe]"
+              >
+                <KeyRound className="h-4 w-4 text-[#1f68d8]" aria-hidden="true" />
+                <span>{t('pinOnlyToggle')}</span>
+              </button>
+
+              {showPinOnly && (
+                <form
+                  onSubmit={handlePinOnlySubmit}
+                  className="mt-2.5 space-y-2.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] p-3.5"
+                >
+                  <div className="text-xs font-bold text-[#183457]">
+                    {t('pinOnlyTitle')}
+                  </div>
+                  <p className="text-[11px] leading-4 text-[#475569]">
+                    {t('pinOnlyDesc')}
+                  </p>
+                  <input
+                    type="url"
+                    value={gasUrlInput}
+                    onChange={(e) => setGasUrlInput(e.target.value)}
+                    placeholder={t('usersGasPlaceholder')}
+                    dir="ltr"
+                    required
+                    className="min-h-[42px] w-full rounded-md border border-[#cbd5e1] bg-white px-3 font-mono text-[11px] text-[#0f172a] focus:border-[#1f68d8] focus:outline-none"
+                  />
+                  {gasError && (
+                    <div
+                      role="alert"
+                      className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-[#b91c1c]"
+                    >
+                      {gasError}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={isCheckingGas}
+                    className="pda-btn-primary flex min-h-[42px] w-full items-center justify-center gap-2 text-xs uppercase disabled:opacity-60"
+                  >
+                    <KeyRound className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {isCheckingGas ? t('pinOnlyChecking') : t('pinOnlyConnectBtn')}
+                    </span>
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
 
           {canContinueOffline && onContinueOffline && (
             <button

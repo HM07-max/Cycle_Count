@@ -533,3 +533,33 @@ export async function getOnHandForLocationsBatch(
     }
   });
 }
+
+export async function getAllZoneRules(): Promise<ZoneRouteRule[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_ZONE_RULES, 'readonly');
+    const req = tx.objectStore(STORE_ZONE_RULES).getAll();
+    req.onsuccess = () => resolve((req.result as ZoneRouteRule[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function getAllOnHandRows(): Promise<OnHandCatalogRow[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_ON_HAND, 'readonly');
+    const req = tx.objectStore(STORE_ON_HAND).getAll();
+    req.onsuccess = () => resolve((req.result as OnHandCatalogRow[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function getAllMasterItems(): Promise<MasterItemRecord[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_MASTER_ITEMS, 'readonly');
+    const req = tx.objectStore(STORE_MASTER_ITEMS).getAll();
+    req.onsuccess = () => resolve((req.result as MasterItemRecord[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}

@@ -1,11 +1,14 @@
 /**
- * Phase 4 — Cycle Count Config & User Lifecycle Management (Google Apps Script)
+ * Phase 4 — Cycle Count Config, User Lifecycle & PIN-Authenticated Sync (Google Apps Script)
+ *
+ * Enables warehouse PDAs WITHOUT a Google account to log in, fetch snapshot metadata,
+ * and sync counts using ONLY Employee ID + PIN (4-6 digits).
  *
  * IMPORTANT: Deploy this ONLY to an isolated QA Apps Script project first.
  * Do NOT overwrite production sheets or Script Properties without verification.
  *
  * Script Properties (optional if container-bound):
- * - CONFIG_SPREADSHEET_ID: Spreadsheet ID containing the `Config` tab.
+ * - CONFIG_SPREADSHEET_ID (or CC_CONTROL_FILE_ID): Control Spreadsheet ID containing `Config`, `FileIndex`, `Raw_Audit_Log`.
  * - CONFIG_TAB_NAME: Optional tab name override (defaults to "Config").
  *
  * Config tab headers (columns A:D):
@@ -15,23 +18,97 @@
  *   1) Preferred (new/updated users):  s256$<saltHex>$<sha256Hex(saltHex + ":" + pin)>
  *   2) Legacy (read-compatible):       <64-char sha256Hex(pin)>
  *
- * Plaintext PINs are NEVER written to the sheet or returned in responses.
+ * Security guarantees:
+ * - Plaintext PINs are NEVER written to any sheet or returned in any response.
+ * - Password hashes are NEVER returned in any response.
+ * - Every read/sync action verifies active Employee ID + PIN server-side.
+ * - User management actions strictly require active ADMIN Employee ID + PIN server-side.
+ * - UserCode recorded in Raw_Audit_Log is enforced server-side from the authenticated user.
  */
 
 var CONFIG_DEFAULT_TAB_ = 'Config';
+var RAW_AUDIT_TAB_ = 'Raw_Audit_Log';
+var CYCLE_COUNT_TAB_ = 'Cycle_Count';
+var FILE_INDEX_TAB_ = 'FileIndex';
+var DATA_MANIFEST_TAB_ = 'Data_Manifest';
 var PIN_DIGITS_REGEX_ = /^\d{4,6}$/;
+var ROUND_REGEX_ = /^R(?:[0-9]|1[0-9]|20)$/;
+var MAX_BATCH_SIZE_ = 40;
+var MAX_BATCH_BYTES_ = 100000;
+
 var EXPECTED_HEADERS_ = ['Employee ID', 'PIN_SHA256', 'Active', 'Role'];
+
+var RAW_AUDIT_HEADERS_ = [
+  'ClientRecordId',
+  'RouteKey',
+  'Round',
+  'Mode',
+  'UserCode',
+  'DeviceId',
+  'Location',
+  'ScannedBarcode',
+  'Item number',
+  'Batch number',
+  'License plate',
+  'CountedQty',
+  'Notes',
+  'ClientTimestamp',
+  'ServerTimestamp',
+  'Status',
+  'Reason',
+  'IsNewItem',
+  'Product name',
+  'Warehouse',
+  'Inventory status',
+];
+
+var CYCLE_COUNT_BASE_HEADERS_ = [
+  'Item number',
+  'Product name',
+  'Warehouse',
+  'Batch number',
+  'Location',
+  'Inventory status',
+  'License plate',
+  'On-hand',
+];
+
+var CYCLE_COUNT_TAIL_HEADERS_ = [
+  'CountStatus',
+  'Final_Counted',
+  'Quantity',
+  'VarianceType',
+  'Last_Round',
+  'Last_User',
+  'Last_Date_Time',
+];
+
+function buildCycleCountHeaders_() {
+  var headers = CYCLE_COUNT_BASE_HEADERS_.slice();
+  for (var r = 0; r <= 20; r++) {
+    headers.push('Counted_R' + r);
+  }
+  return headers.concat(CYCLE_COUNT_TAIL_HEADERS_);
+}
 
 function doGet(e) {
   var action = (e && e.parameter && String(e.parameter.action || '')).toLowerCase();
   if (action === 'ping') {
-    return jsonResponse_({ ok: true, service: 'phase4-config-users', ts: new Date().toISOString() });
+    return jsonResponse_({
+      ok: true,
+      service: 'phase4-config-users-sync',
+      ts: new Date().toISOString(),
+    });
   }
   if (action === 'manifest') {
     return jsonResponse_({
       ok: true,
       actions: [
         'login',
+        'getSnapshot',
+        'getDataManifest',
+        'getDataChunk',
+        'syncBatch',
         'bootstrapAdmin',
         'listUsers',
         'createUser',
@@ -49,9 +126,9 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  var raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
   var body;
   try {
-    var raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
     body = JSON.parse(raw);
   } catch (err) {
     return jsonResponse_({ ok: false, error: 'Invalid JSON payload' });
@@ -61,15 +138,32 @@ function doPost(e) {
   if (action === 'login') {
     return handleLogin_(body);
   }
+  if (action === 'getSnapshot') {
+    return handleGetSnapshot_(body);
+  }
+  if (action === 'getDataManifest') {
+    return handleGetDataManifest_(body);
+  }
+  if (action === 'getDataChunk') {
+    return handleGetDataChunk_(body);
+  }
 
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) {
+  if (!lock.tryLock(15000)) {
     return jsonResponse_({ ok: false, error: 'Server busy. Please retry.' });
   }
 
   try {
     if (action === 'bootstrapAdmin') {
       return handleBootstrapAdmin_(body);
+    }
+
+    if (action === 'syncBatch') {
+      var userAuth = verifyActiveUserCredentials_(body.employeeId, body.pin);
+      if (!userAuth.ok) {
+        return jsonResponse_({ ok: false, error: userAuth.error });
+      }
+      return handleSyncBatch_(body, userAuth.user);
     }
 
     // All user lifecycle actions require verified ADMIN credentials on the server.
@@ -104,19 +198,40 @@ function jsonResponse_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+function getControlSpreadsheet_() {
+  var props = PropertiesService.getScriptProperties();
+  var ssId =
+    props.getProperty('CONFIG_SPREADSHEET_ID') ||
+    props.getProperty('CC_CONTROL_FILE_ID') ||
+    '';
+  var ss = ssId ? SpreadsheetApp.openById(ssId) : SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw new Error('CONFIG_SPREADSHEET_ID (or CC_CONTROL_FILE_ID) is not configured.');
+  }
+  return ss;
+}
+
 function getConfigSheet_() {
   var props = PropertiesService.getScriptProperties();
-  var ssId = props.getProperty('CONFIG_SPREADSHEET_ID');
   var tabName = props.getProperty('CONFIG_TAB_NAME') || CONFIG_DEFAULT_TAB_;
-  var ss = ssId ? SpreadsheetApp.openById(ssId) : SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) throw new Error('CONFIG_SPREADSHEET_ID is not configured.');
+  var ss = getControlSpreadsheet_();
   var sheet = ss.getSheetByName(tabName);
   if (!sheet) throw new Error('Tab not found: ' + tabName);
   return sheet;
 }
 
 function normalizeId_(val) {
-  return String(val || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  return String(val === null || val === undefined ? '' : val)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+function normalizeKeyPart_(val) {
+  return String(val === null || val === undefined ? '' : val)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
 }
 
 function normalizeRole_(val) {
@@ -124,9 +239,19 @@ function normalizeRole_(val) {
 }
 
 function parseBool_(val) {
-  var s = String(val || '').trim().toLowerCase();
+  var s = String(val === null || val === undefined ? '' : val).trim().toLowerCase();
   if (!s) return true;
   return s === 'true' || s === '1' || s === 'yes' || s === 'active' || s === 'نعم';
+}
+
+function roundTo6_(num) {
+  return Math.round(num * 1000000) / 1000000;
+}
+
+function parseNullableNumber_(val) {
+  if (val === null || val === undefined || val === '') return null;
+  var n = typeof val === 'number' ? val : Number(String(val).replace(/,/g, '').trim());
+  return isFinite(n) ? n : null;
 }
 
 function sha256Hex_(input) {
@@ -220,16 +345,16 @@ function countActiveAdmins_(users) {
   return n;
 }
 
-function handleLogin_(body) {
-  var empId = normalizeId_(body.employeeId);
-  var pin = String(body.pin || '').trim();
-  if (!empId || !PIN_DIGITS_REGEX_.test(pin)) {
-    return jsonResponse_({ ok: false, error: 'Invalid credentials format.' });
+function verifyActiveUserCredentials_(employeeId, pin) {
+  var empId = normalizeId_(employeeId);
+  var pinStr = String(pin || '').trim();
+  if (!empId || !PIN_DIGITS_REGEX_.test(pinStr)) {
+    return { ok: false, error: 'Invalid credentials format.' };
   }
   var sheet = getConfigSheet_();
   var users = readAllUsers_(sheet);
   if (users.length === 0) {
-    return jsonResponse_({ ok: false, error: 'No users configured.', needsBootstrap: true });
+    return { ok: false, error: 'No users configured.', needsBootstrap: true };
   }
   var target = null;
   for (var i = 0; i < users.length; i++) {
@@ -238,30 +363,632 @@ function handleLogin_(body) {
       break;
     }
   }
-  if (!target || !verifyPin_(pin, target.pinSha256)) {
-    return jsonResponse_({ ok: false, error: 'Invalid Employee ID or PIN.' });
+  if (!target || !verifyPin_(pinStr, target.pinSha256)) {
+    return { ok: false, error: 'Invalid Employee ID or PIN.' };
   }
   if (!target.active) {
-    return jsonResponse_({ ok: false, error: 'Account is disabled.' });
+    return { ok: false, error: 'Account is disabled.' };
   }
-  return jsonResponse_({ ok: true, user: sanitizePublicUser_(target) });
+  return { ok: true, user: sanitizePublicUser_(target) };
+}
+
+function handleLogin_(body) {
+  var auth = verifyActiveUserCredentials_(body.employeeId, body.pin);
+  if (!auth.ok) {
+    return jsonResponse_({
+      ok: false,
+      error: auth.error,
+      needsBootstrap: Boolean(auth.needsBootstrap),
+    });
+  }
+  var ss = getControlSpreadsheet_();
+  return jsonResponse_({
+    ok: true,
+    user: auth.user,
+    controlSpreadsheetId: ss.getId(),
+    spreadsheetName: ss.getName(),
+  });
 }
 
 function verifyAdminCredentials_(adminEmployeeId, adminPin) {
-  var empId = normalizeId_(adminEmployeeId);
-  var pin = String(adminPin || '').trim();
-  if (!empId || !PIN_DIGITS_REGEX_.test(pin)) {
-    return { ok: false, error: 'Admin credentials required.' };
+  var auth = verifyActiveUserCredentials_(adminEmployeeId, adminPin);
+  if (!auth.ok) return { ok: false, error: auth.error || 'Admin credentials required.' };
+  if (auth.user.role !== 'ADMIN') {
+    return { ok: false, error: 'Invalid or unauthorized Admin credentials.' };
   }
-  var sheet = getConfigSheet_();
-  var users = readAllUsers_(sheet);
-  for (var i = 0; i < users.length; i++) {
-    var u = users[i];
-    if (u.employeeId === empId && u.active && u.role === 'ADMIN' && verifyPin_(pin, u.pinSha256)) {
-      return { ok: true, employeeId: empId };
+  return { ok: true, employeeId: auth.user.employeeId };
+}
+
+function readFileIndexMap_(controlSs) {
+  var sheet = controlSs.getSheetByName(FILE_INDEX_TAB_);
+  var map = {};
+  if (!sheet) return map;
+  var lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return map;
+  var rows = sheet.getRange(2, 1, lastRow - 1, 4).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    var fk = String(rows[i][0] || '').trim();
+    var id = String(rows[i][3] || '').trim();
+    if (fk && id) map[fk] = id;
+  }
+  return map;
+}
+
+function fileKeyForRoute_(routeKey) {
+  var rk = String(routeKey || '').trim();
+  if (!rk || rk === 'Unmapped_Dock') return 'Unmapped_Dock';
+  if (rk.indexOf('Zone 01|') === 0) return 'Zone01_' + rk.split('|')[1];
+  if (rk.indexOf('Zone 02|') === 0) return 'Zone02_' + rk.split('|')[1];
+  if (rk.indexOf('Tower|') === 0) return 'Tower_' + rk.split('|')[1];
+  return rk
+    .replace(/\|/g, '_')
+    .replace(/\s+/g, '')
+    .replace(/[^A-Za-z0-9_-]/g, '');
+}
+
+function ensureRawAuditSheet_(ss) {
+  var sheet = ss.getSheetByName(RAW_AUDIT_TAB_);
+  if (!sheet) {
+    sheet = ss.insertSheet(RAW_AUDIT_TAB_);
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(RAW_AUDIT_HEADERS_);
+  }
+  return sheet;
+}
+
+function readSeenClientRecordIds_(rawSheet) {
+  var seen = {};
+  var lastRow = rawSheet.getLastRow();
+  if (lastRow <= 1) return seen;
+  var colA = rawSheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (var i = 0; i < colA.length; i++) {
+    var id = String(colA[i][0] || '').trim();
+    if (id) seen[id] = true;
+  }
+  return seen;
+}
+
+function appendRowsBulk_(sheet, rows) {
+  if (!rows || rows.length === 0) return;
+  var startRow = sheet.getLastRow() + 1;
+  sheet.getRange(startRow, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+function handleGetSnapshot_(body) {
+  var auth = verifyActiveUserCredentials_(body.employeeId, body.pin);
+  if (!auth.ok) {
+    return jsonResponse_({
+      ok: false,
+      error: auth.error,
+      needsBootstrap: Boolean(auth.needsBootstrap),
+    });
+  }
+  var props = PropertiesService.getScriptProperties();
+  var controlSs = getControlSpreadsheet_();
+  var configSheet = getConfigSheet_();
+  var users = readAllUsers_(configSheet).map(sanitizePublicUser_);
+  var fileIndexMap = readFileIndexMap_(controlSs);
+  var indexedCount = Object.keys(fileIndexMap).length;
+
+  return jsonResponse_({
+    ok: true,
+    controlSpreadsheetId: controlSs.getId(),
+    mapping: {
+      spreadsheetId: controlSs.getId(),
+      spreadsheetName: controlSs.getName(),
+      configTab: props.getProperty('CONFIG_TAB_NAME') || CONFIG_DEFAULT_TAB_,
+      rawAuditTab: RAW_AUDIT_TAB_,
+      cycleCountTab: CYCLE_COUNT_TAB_,
+      dataVersion: props.getProperty('CC_SEED_DONE_VERSION') || 'qa-v1',
+    },
+    users: users,
+    indexedFileCount: indexedCount,
+  });
+}
+
+function readSharedManifestPointer_(controlSs) {
+  var sheet = controlSs.getSheetByName(DATA_MANIFEST_TAB_);
+  if (sheet && sheet.getLastRow() >= 2) {
+    var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
+    var meta = {};
+    for (var i = 0; i < rows.length; i++) {
+      var k = String(rows[i][0] || '').trim();
+      var v = String(rows[i][1] || '').trim();
+      if (k) meta[k] = v;
+    }
+    if (meta.manifestFileId) return meta;
+  }
+  var propId = PropertiesService.getScriptProperties().getProperty('CC_SHARED_MANIFEST_FILE_ID') || '';
+  if (propId) return { manifestFileId: propId };
+  return null;
+}
+
+function loadActiveSharedManifest_(controlSs) {
+  var ptr = readSharedManifestPointer_(controlSs);
+  if (!ptr || !ptr.manifestFileId) return null;
+  var file = DriveApp.getFileById(ptr.manifestFileId);
+  var raw = file.getBlob().getDataAsString('UTF-8');
+  var parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || !parsed.version) return null;
+  return parsed;
+}
+
+function handleGetDataManifest_(body) {
+  var auth = verifyActiveUserCredentials_(body.employeeId, body.pin);
+  if (!auth.ok) {
+    return jsonResponse_({
+      ok: false,
+      error: auth.error,
+      needsBootstrap: Boolean(auth.needsBootstrap),
+    });
+  }
+  try {
+    var controlSs = getControlSpreadsheet_();
+    var manifest = loadActiveSharedManifest_(controlSs);
+    if (!manifest) {
+      return jsonResponse_({ ok: true, manifest: null });
+    }
+    return jsonResponse_({ ok: true, manifest: manifest });
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: err && err.message ? String(err.message) : 'Failed to load shared data manifest.',
+    });
+  }
+}
+
+function handleGetDataChunk_(body) {
+  var auth = verifyActiveUserCredentials_(body.employeeId, body.pin);
+  if (!auth.ok) {
+    return jsonResponse_({
+      ok: false,
+      error: auth.error,
+      needsBootstrap: Boolean(auth.needsBootstrap),
+    });
+  }
+  var requestedFileId = String(body.fileId || '').trim();
+  if (!requestedFileId) {
+    return jsonResponse_({ ok: false, error: 'fileId is required.' });
+  }
+  try {
+    var controlSs = getControlSpreadsheet_();
+    var manifest = loadActiveSharedManifest_(controlSs);
+    if (!manifest || !manifest.chunks) {
+      return jsonResponse_({ ok: false, error: 'No shared data manifest published.' });
+    }
+    // Strict allowlist check: only serve chunk fileIds referenced by the active manifest
+    var allowed = false;
+    var datasets = ['zone', 'onHand', 'master'];
+    var foundDataset = '';
+    var foundPart = 0;
+    var foundTotal = 0;
+    for (var d = 0; d < datasets.length; d++) {
+      var ds = datasets[d];
+      var list = manifest.chunks[ds];
+      if (!Array.isArray(list)) continue;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && String(list[i].fileId || '').trim() === requestedFileId) {
+          allowed = true;
+          foundDataset = ds;
+          foundPart = i + 1;
+          foundTotal = list.length;
+          break;
+        }
+      }
+      if (allowed) break;
+    }
+    if (!allowed) {
+      return jsonResponse_({ ok: false, error: 'Requested fileId is not authorized.' });
+    }
+    var content = DriveApp.getFileById(requestedFileId).getBlob().getDataAsString('UTF-8');
+    return jsonResponse_({
+      ok: true,
+      fileId: requestedFileId,
+      dataset: foundDataset,
+      part: foundPart,
+      totalParts: foundTotal,
+      content: content,
+    });
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: err && err.message ? String(err.message) : 'Failed to load data chunk.',
+    });
+  }
+}
+
+function makeStatusCompositeKey_(loc, item, batch, lp, invStatus) {
+  return [
+    normalizeKeyPart_(loc),
+    normalizeKeyPart_(item),
+    normalizeKeyPart_(batch),
+    normalizeKeyPart_(lp),
+    normalizeKeyPart_(invStatus),
+  ].join('|');
+}
+
+function makeCompositeKey_(loc, item, batch, lp) {
+  return [
+    normalizeKeyPart_(loc),
+    normalizeKeyPart_(item),
+    normalizeKeyPart_(batch),
+    normalizeKeyPart_(lp),
+  ].join('|');
+}
+
+function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
+  if (!newAcceptedRecs || newAcceptedRecs.length === 0) return;
+
+  var ccSheet = zoneSs.getSheetByName(CYCLE_COUNT_TAB_);
+  if (!ccSheet) {
+    ccSheet = zoneSs.insertSheet(CYCLE_COUNT_TAB_);
+  }
+  var expectedHeaders = buildCycleCountHeaders_();
+  if (ccSheet.getLastRow() === 0) {
+    ccSheet.appendRow(expectedHeaders);
+  }
+
+  var totalCols = Math.max(ccSheet.getLastColumn(), expectedHeaders.length);
+  var lastRow = ccSheet.getLastRow();
+  var dataRows = lastRow > 1 ? ccSheet.getRange(2, 1, lastRow - 1, totalCols).getValues() : [];
+
+  // Index existing rows by exact 5-part key (preserving distinct InventoryStatus rows)
+  // and fallback 4-part key.
+  var byExactKey = {};
+  var byCompKey = {};
+  var byLocItem = {};
+  for (var i = 0; i < dataRows.length; i++) {
+    var row = dataRows[i];
+    var item = normalizeKeyPart_(row[0]);
+    var batch = normalizeKeyPart_(row[3]);
+    var loc = normalizeKeyPart_(row[4]);
+    var status = normalizeKeyPart_(row[5]);
+    var lp = normalizeKeyPart_(row[6]);
+
+    var ek = makeStatusCompositeKey_(loc, item, batch, lp, status);
+    var ck = makeCompositeKey_(loc, item, batch, lp);
+    var li = loc + '|' + item;
+
+    byExactKey[ek] = i;
+    if (!byCompKey[ck]) byCompKey[ck] = [];
+    byCompKey[ck].push(i);
+    if (!byLocItem[li]) byLocItem[li] = [];
+    byLocItem[li].push(i);
+  }
+
+  var modifiedIndices = {};
+  var newRowsToAppend = [];
+  var r0TouchedLocItems = {};
+
+  var roundColBase = 8; // 0-indexed: col I (9) = Counted_R0
+  var statusColIdx = 29; // col AD
+  var finalColIdx = 30; // col AE
+  var qtyColIdx = 31; // col AF
+  var varTypeColIdx = 32; // col AG
+  var lastRoundColIdx = 33; // col AH
+  var lastUserColIdx = 34; // col AI
+  var lastDateColIdx = 35; // col AJ
+
+  for (var r = 0; r < newAcceptedRecs.length; r++) {
+    var rec = newAcceptedRecs[r];
+    var recLoc = normalizeKeyPart_(rec.location);
+    var recItem = normalizeKeyPart_(rec.itemNumber);
+    var recBatch = normalizeKeyPart_(rec.batchNumber);
+    var recLp = normalizeKeyPart_(rec.licensePlate);
+    var recStatus = normalizeKeyPart_(rec.inventoryStatus);
+
+    var exactK = makeStatusCompositeKey_(recLoc, recItem, recBatch, recLp, recStatus);
+    var compK = makeCompositeKey_(recLoc, recItem, recBatch, recLp);
+    var targetIdx = -1;
+
+    if (Object.prototype.hasOwnProperty.call(byExactKey, exactK)) {
+      targetIdx = byExactKey[exactK];
+    } else if (byCompKey[compK] && byCompKey[compK].length > 0) {
+      targetIdx = byCompKey[compK][0];
+    }
+
+    var targetRow;
+    var isNewRow = false;
+    if (targetIdx >= 0) {
+      targetRow = dataRows[targetIdx];
+    } else {
+      isNewRow = true;
+      targetRow = [];
+      for (var c = 0; c < totalCols; c++) targetRow.push('');
+      targetRow[0] = recItem;
+      targetRow[1] = rec.productName || (rec.isNewItem ? 'New Item' : '');
+      targetRow[2] = rec.warehouse || '';
+      targetRow[3] = recBatch;
+      targetRow[4] = recLoc;
+      targetRow[5] = rec.inventoryStatus || '';
+      targetRow[6] = recLp;
+      targetRow[7] = 0;
+      targetIdx = dataRows.length;
+      dataRows.push(targetRow);
+      byExactKey[exactK] = targetIdx;
+      if (!byCompKey[compK]) byCompKey[compK] = [];
+      byCompKey[compK].push(targetIdx);
+      var newLi = recLoc + '|' + recItem;
+      if (!byLocItem[newLi]) byLocItem[newLi] = [];
+      byLocItem[newLi].push(targetIdx);
+    }
+
+    while (targetRow.length < totalCols) targetRow.push('');
+
+    var roundNum = Number(String(rec.round || 'R0').slice(1));
+    if (!isFinite(roundNum) || roundNum < 0 || roundNum > 20) roundNum = 0;
+    var rColIdx = roundColBase + roundNum;
+
+    var existingVal = parseNullableNumber_(targetRow[rColIdx]);
+    if (rec.mode === 'REPLACE' || existingVal === null) {
+      targetRow[rColIdx] = roundTo6_(rec.countedQty);
+    } else {
+      targetRow[rColIdx] = roundTo6_(existingVal + rec.countedQty);
+    }
+
+    if (roundNum === 0) {
+      r0TouchedLocItems[recLoc + '|' + recItem] = true;
+    }
+
+    targetRow[statusColIdx] = 'Counted';
+    targetRow[lastRoundColIdx] = 'R' + roundNum;
+    targetRow[lastUserColIdx] = rec.userCode;
+    targetRow[lastDateColIdx] = rec.serverTimestamp || rec.clientTimestamp;
+
+    if (isNewRow) {
+      newRowsToAppend.push(targetRow);
+    } else {
+      modifiedIndices[targetIdx] = true;
     }
   }
-  return { ok: false, error: 'Invalid or unauthorized Admin credentials.' };
+
+  // Apply R0 zeroing rule safely to other uncounted rows sharing (Location, Item)
+  var touchedKeys = Object.keys(r0TouchedLocItems);
+  for (var tk = 0; tk < touchedKeys.length; tk++) {
+    var indices = byLocItem[touchedKeys[tk]] || [];
+    for (var j = 0; j < indices.length; j++) {
+      var idx = indices[j];
+      if (idx >= lastRow - 1) continue; // Newly appended row already has R0 value
+      var rowObj = dataRows[idx];
+      if (rowObj[roundColBase] === '' || rowObj[roundColBase] === null || rowObj[roundColBase] === undefined) {
+        rowObj[roundColBase] = 0;
+        if (!rowObj[statusColIdx]) rowObj[statusColIdx] = 'Counted';
+        modifiedIndices[idx] = true;
+      }
+    }
+  }
+
+  // Recompute Final_Counted / Quantity / VarianceType for all modified + new rows
+  function recomputeSummary_(row) {
+    var onHand = parseNullableNumber_(row[7]);
+    if (onHand === null) onHand = 0;
+    var finalVal = null;
+    for (var rr = 20; rr >= 0; rr--) {
+      var v = parseNullableNumber_(row[roundColBase + rr]);
+      if (v !== null) {
+        finalVal = v;
+        break;
+      }
+    }
+    if (finalVal === null) return;
+    var absDiff = roundTo6_(Math.abs(onHand - finalVal));
+    var vType = finalVal === onHand ? 'Match' : (finalVal > onHand ? 'Over' : 'Short');
+    row[statusColIdx] = 'Counted';
+    row[finalColIdx] = finalVal;
+    row[qtyColIdx] = absDiff;
+    row[varTypeColIdx] = vType;
+  }
+
+  var modKeys = Object.keys(modifiedIndices);
+  for (var m = 0; m < modKeys.length; m++) {
+    var mIdx = Number(modKeys[m]);
+    recomputeSummary_(dataRows[mIdx]);
+    ccSheet.getRange(mIdx + 2, 1, 1, dataRows[mIdx].length).setValues([dataRows[mIdx]]);
+  }
+
+  if (newRowsToAppend.length > 0) {
+    for (var n = 0; n < newRowsToAppend.length; n++) {
+      recomputeSummary_(newRowsToAppend[n]);
+    }
+    appendRowsBulk_(ccSheet, newRowsToAppend);
+  }
+}
+
+function recordToRawRow_(rec) {
+  return [
+    rec.clientRecordId,
+    rec.routeKey,
+    rec.round,
+    rec.mode,
+    rec.userCode,
+    rec.deviceId,
+    rec.location,
+    rec.scannedBarcode,
+    rec.itemNumber,
+    rec.batchNumber,
+    rec.licensePlate,
+    rec.countedQty,
+    rec.notes,
+    rec.clientTimestamp,
+    rec.serverTimestamp,
+    rec.status,
+    rec.reason,
+    rec.isNewItem ? 'TRUE' : 'FALSE',
+    rec.productName,
+    rec.warehouse,
+    rec.inventoryStatus,
+  ];
+}
+
+function handleSyncBatch_(body, authUser) {
+  var entries = body.entries;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return jsonResponse_({ ok: false, error: 'No pending entries provided.' });
+  }
+  if (entries.length > MAX_BATCH_SIZE_) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Batch exceeds maximum size of ' + MAX_BATCH_SIZE_ + ' entries.',
+    });
+  }
+  var serialized = JSON.stringify(entries);
+  if (serialized.length > MAX_BATCH_BYTES_) {
+    return jsonResponse_({ ok: false, error: 'Batch payload exceeds 100 KB limit.' });
+  }
+
+  var controlSs = getControlSpreadsheet_();
+  var controlRawSheet = ensureRawAuditSheet_(controlSs);
+  var seenIds = readSeenClientRecordIds_(controlRawSheet);
+  var fileIndex = readFileIndexMap_(controlSs);
+
+  var accepted = [];
+  var duplicate = [];
+  var rejected = [];
+  var controlRowsToAppend = [];
+  var acceptedRecords = [];
+  var serverTimestamp = new Date().toISOString();
+
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i] || {};
+    var clientRecordId = String(e.clientRecordId || '').trim();
+    if (!clientRecordId) {
+      rejected.push({ id: '', reason: 'Missing ClientRecordId' });
+      continue;
+    }
+    if (seenIds[clientRecordId]) {
+      duplicate.push(clientRecordId);
+      continue;
+    }
+    seenIds[clientRecordId] = true;
+
+    var round = String(e.round || 'R0').trim().toUpperCase();
+    var mode = String(e.mode || 'ADD').trim().toUpperCase();
+    var countedQty = Number(e.countedQty);
+    var location = normalizeKeyPart_(e.location);
+    var itemNumber = normalizeKeyPart_(e.itemNumber);
+    var batchNumber = normalizeKeyPart_(e.batchNumber);
+    var licensePlate = normalizeKeyPart_(e.licensePlate);
+    var notes = String(e.notes || '');
+    var rawRouteKey = String(e.routeKey || '').trim() || 'Unmapped_Dock';
+
+    var reason = '';
+    if (!ROUND_REGEX_.test(round)) {
+      reason = 'Invalid round: ' + round;
+    } else if (mode !== 'ADD' && mode !== 'REPLACE') {
+      reason = 'Invalid mode';
+    } else if (!isFinite(countedQty) || countedQty < 0) {
+      reason = 'Invalid quantity';
+    } else if (!location || !itemNumber) {
+      reason = 'Location and Item number are required';
+    } else if (notes.length > 1000) {
+      reason = 'Notes exceed 1000 characters';
+    }
+
+    var status = reason ? 'REJECTED' : 'ACCEPTED';
+    var rec = {
+      clientRecordId: clientRecordId,
+      routeKey: rawRouteKey,
+      round: round,
+      mode: mode,
+      // Authoritative server-verified Employee ID (prevents UserCode spoofing)
+      userCode: authUser.employeeId,
+      deviceId: String(e.deviceId || '').trim().slice(0, 64),
+      location: location,
+      scannedBarcode: String(e.scannedBarcode || itemNumber).trim(),
+      itemNumber: itemNumber,
+      batchNumber: batchNumber,
+      licensePlate: licensePlate,
+      countedQty: isFinite(countedQty) ? roundTo6_(countedQty) : 0,
+      notes: notes.slice(0, 1000),
+      clientTimestamp: String(e.clientTimestamp || serverTimestamp).trim(),
+      serverTimestamp: serverTimestamp,
+      status: status,
+      reason: reason,
+      isNewItem: Boolean(e.isNewItem),
+      productName: String(e.productName || '').trim(),
+      warehouse: String(e.warehouse || '').trim(),
+      inventoryStatus: String(e.inventoryStatus || '').trim(),
+    };
+
+    controlRowsToAppend.push(recordToRawRow_(rec));
+    if (reason) {
+      rejected.push({ id: clientRecordId, reason: reason });
+    } else {
+      accepted.push(clientRecordId);
+      acceptedRecords.push(rec);
+    }
+  }
+
+  if (controlRowsToAppend.length > 0) {
+    appendRowsBulk_(controlRawSheet, controlRowsToAppend);
+  }
+
+  // Multi-file routing: mirror ACCEPTED moves into each zone file from FileIndex
+  var routedFiles = [];
+  var routeErrors = [];
+  var controlId = controlSs.getId();
+  if (acceptedRecords.length > 0 && Object.keys(fileIndex).length > 0) {
+    var grouped = {};
+    for (var a = 0; a < acceptedRecords.length; a++) {
+      var arec = acceptedRecords[a];
+      var fk = fileKeyForRoute_(arec.routeKey);
+      if (!grouped[fk]) grouped[fk] = [];
+      grouped[fk].push(arec);
+    }
+
+    var groupKeys = Object.keys(grouped);
+    for (var g = 0; g < groupKeys.length; g++) {
+      var gKey = groupKeys[g];
+      var targetId = fileIndex[gKey] || fileIndex.Unmapped_Dock || '';
+      if (!targetId || targetId === controlId) {
+        routeErrors.push({
+          fileKey: gKey,
+          reason: 'Missing target spreadsheet ID in FileIndex',
+        });
+        continue;
+      }
+
+      try {
+        var zoneSs = SpreadsheetApp.openById(targetId);
+        var zoneRawSheet = ensureRawAuditSheet_(zoneSs);
+        var zoneSeen = readSeenClientRecordIds_(zoneRawSheet);
+        var recsForZone = grouped[gKey];
+        var newForZone = [];
+        for (var z = 0; z < recsForZone.length; z++) {
+          if (!zoneSeen[recsForZone[z].clientRecordId]) {
+            newForZone.push(recsForZone[z]);
+            zoneSeen[recsForZone[z].clientRecordId] = true;
+          }
+        }
+        if (newForZone.length > 0) {
+          var zRows = [];
+          for (var zr = 0; zr < newForZone.length; zr++) {
+            zRows.push(recordToRawRow_(newForZone[zr]));
+          }
+          appendRowsBulk_(zoneRawSheet, zRows);
+          applyAcceptedToZoneCycleCount_(zoneSs, newForZone);
+        }
+        routedFiles.push(gKey);
+      } catch (routeErr) {
+        routeErrors.push({
+          fileKey: gKey,
+          reason: routeErr && routeErr.message ? String(routeErr.message) : 'Zone route write failed',
+        });
+      }
+    }
+  }
+
+  return jsonResponse_({
+    ok: true,
+    accepted: accepted,
+    duplicate: duplicate,
+    rejected: rejected,
+    spreadsheetId: controlId,
+    rawAuditTab: RAW_AUDIT_TAB_,
+    routedFiles: routedFiles,
+    routeErrors: routeErrors,
+  });
 }
 
 function handleBootstrapAdmin_(body) {

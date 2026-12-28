@@ -1,4 +1,15 @@
-import { AlertTriangle, Calendar, Camera, CheckCircle2, Minus, Plus, ScanBarcode, Tag } from 'lucide-react';
+import {
+  AlertTriangle,
+  Calendar,
+  Camera,
+  CheckCircle2,
+  Delete,
+  Keyboard,
+  Minus,
+  Plus,
+  ScanBarcode,
+  Tag,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { MasterItemRecord } from '../../types';
 import { PalletStackIcon } from '../WarehouseIcons';
@@ -57,6 +68,7 @@ export function AddNewItemPanel({
   const [warehouseDirty, setWarehouseDirty] = useState(false);
   const [inventoryStatus, setInventoryStatus] = useState('Available');
   const [showMeta, setShowMeta] = useState(false);
+  const [showKeypad, setShowKeypad] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const lookupSeqRef = useRef(0);
 
@@ -106,6 +118,30 @@ export function AddNewItemPanel({
     const next = Math.max(0, Number((numQty + delta).toFixed(4)));
     setQty(String(next));
   };
+
+  const pressDigit = (d: string) => {
+    if (d === '.') {
+      if (qty.includes('.')) return;
+      setQty(qty.trim() === '' ? '0.' : `${qty}.`);
+      return;
+    }
+    if (qty === '' || qty === '0') {
+      setQty(d);
+    } else if (qty.length < 10) {
+      setQty(qty + d);
+    }
+  };
+
+  const pressClear = () => {
+    setQty('0');
+  };
+
+  const pressBackspace = () => {
+    if (qty.length <= 1) setQty('0');
+    else setQty(qty.slice(0, -1));
+  };
+
+  const displayQty = qty.trim() === '' ? '0' : qty;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -274,41 +310,6 @@ export function AddNewItemPanel({
           </div>
         </div>
 
-        {/* Counted Qty (Pieces) */}
-        <div>
-          <label className="block text-xs font-bold text-[#1e293b]">
-            Counted Qty (Pieces)
-          </label>
-          <div className="mt-1 flex items-center overflow-hidden rounded-md border border-[#cbd5e1] bg-white">
-            <button
-              type="button"
-              onClick={() => adjust(-1)}
-              className="flex h-[46px] w-[52px] shrink-0 items-center justify-center border-r border-[#cbd5e1] bg-[#f8fafc] text-[#183457] hover:bg-[#e2e8f0]"
-              aria-label="Decrease quantity"
-            >
-              <Minus className="h-5 w-5" />
-            </button>
-            <input
-              type="number"
-              inputMode="decimal"
-              min="0"
-              step="any"
-              value={qty}
-              onChange={(e) => setQty(e.target.value)}
-              dir="ltr"
-              className="h-[46px] w-full min-w-0 px-3 text-center font-mono text-base font-bold tabular-nums text-[#0f172a] focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => adjust(1)}
-              className="flex h-[46px] w-[52px] shrink-0 items-center justify-center border-l border-[#cbd5e1] bg-[#f8fafc] text-[#183457] hover:bg-[#e2e8f0]"
-              aria-label="Increase quantity"
-            >
-              <Plus className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
-
         {/* Optional Metadata Toggle */}
         <div>
           <button
@@ -355,6 +356,128 @@ export function AddNewItemPanel({
         </div>
       </div>
 
+      {/* Counted Qty Stepper & Quick Increments (matching normal CountKeypadPanel) */}
+      <div className="pda-card px-3.5 py-3">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+            Counted Qty
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowKeypad((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+              showKeypad ? 'bg-[#dbeafe] text-[#1f68d8]' : 'text-[#475569]'
+            }`}
+            aria-label="Toggle numeric keypad"
+          >
+            <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+            Pad
+          </button>
+        </div>
+
+        <div className="mt-2 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => adjust(-1)}
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 border-[#183457] bg-[#f8fafc] text-[#183457] transition-transform active:scale-95 hover:bg-[#e2e8f0]"
+            aria-label="Decrease quantity by 1"
+          >
+            <Minus className="h-6 w-6" aria-hidden="true" />
+          </button>
+
+          <input
+            type="number"
+            inputMode="decimal"
+            min="0"
+            step="any"
+            value={qty}
+            onChange={(e) => setQty(e.target.value)}
+            aria-label="Counted quantity"
+            dir="ltr"
+            placeholder="0"
+            className="w-full min-w-0 bg-transparent text-center font-mono text-4xl font-bold tabular-nums text-[#0f172a] focus:outline-none"
+          />
+
+          <button
+            type="button"
+            onClick={() => adjust(1)}
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#1f68d8] text-white shadow-sm transition-transform active:scale-95 hover:bg-[#1954b0]"
+            aria-label="Increase quantity by 1"
+          >
+            <Plus className="h-6 w-6" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Quick increment pills */}
+        <div className="mt-2.5 flex items-center justify-center gap-2">
+          {[1, 10, 100].map((inc) => (
+            <button
+              key={inc}
+              type="button"
+              onClick={() => adjust(inc)}
+              className="min-h-[34px] min-w-[64px] rounded-full border border-[#cbd5e1] bg-[#f1f5f9] px-3 font-mono text-xs font-bold text-[#183457] transition-colors hover:bg-[#dbeafe] hover:border-[#93c5fd] hover:text-[#1f68d8] active:scale-95"
+            >
+              +{inc}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Embedded Numeric Keypad with decimal (.) and Clear (C) */}
+      {showKeypad && (
+        <div className="pda-card grid grid-cols-3 gap-1.5 p-2">
+          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+            <button
+              key={digit}
+              type="button"
+              onClick={() => pressDigit(digit)}
+              className="min-h-[48px] rounded-md border border-[#d5dde7] bg-white font-mono text-xl font-semibold text-[#0f172a] transition-colors hover:bg-[#f1f5f9] active:bg-[#dbeafe]"
+            >
+              {digit}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => pressDigit('.')}
+            className="min-h-[48px] rounded-md border border-[#d5dde7] bg-[#f8fafc] font-mono text-xl font-bold text-[#0f172a] transition-colors hover:bg-[#e2e8f0] active:bg-[#dbeafe]"
+            aria-label="Decimal point"
+          >
+            .
+          </button>
+          <button
+            type="button"
+            onClick={() => pressDigit('0')}
+            className="min-h-[48px] rounded-md border border-[#d5dde7] bg-white font-mono text-xl font-semibold text-[#0f172a] transition-colors hover:bg-[#f1f5f9] active:bg-[#dbeafe]"
+          >
+            0
+          </button>
+          <button
+            type="button"
+            onClick={pressBackspace}
+            className="flex min-h-[48px] items-center justify-center rounded-md border border-[#d5dde7] bg-[#f1f5f9] text-[#334155] transition-colors hover:bg-[#e2e8f0] active:bg-[#cbd5e1]"
+            aria-label="Backspace"
+          >
+            <Delete className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={pressClear}
+            className="col-span-2 flex min-h-[44px] items-center justify-center rounded-md border border-[#cbd5e1] bg-[#f1f5f9] font-mono text-sm font-bold text-[#334155] transition-colors hover:bg-[#e2e8f0] active:bg-[#cbd5e1]"
+            aria-label="Clear quantity"
+          >
+            C · Clear
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowKeypad(false)}
+            className="flex min-h-[44px] items-center justify-center gap-1 rounded-md border border-[#cbd5e1] bg-white px-2 text-xs font-bold text-[#475569] transition-colors hover:bg-[#f8fafc]"
+          >
+            <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Hide</span>
+          </button>
+        </div>
+      )}
+
       {error && (
         <div
           role="alert"
@@ -370,7 +493,7 @@ export function AddNewItemPanel({
         className="pda-btn-primary mt-auto flex min-h-[48px] w-full items-center justify-center gap-2 px-4 text-xs uppercase tracking-wide"
       >
         <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-        Save New Item
+        Save New Item ({displayQty})
       </button>
     </form>
   );

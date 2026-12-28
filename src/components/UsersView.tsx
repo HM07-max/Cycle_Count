@@ -1,4 +1,6 @@
 import {
+  Check,
+  Copy,
   KeyRound,
   RefreshCw,
   Shield,
@@ -36,6 +38,7 @@ interface UsersViewProps {
   operators: ConfigOperator[];
   currentEmployeeId: string;
   isOnline: boolean;
+  onGasUrlChanged?: (url: string) => void;
   onOperatorsUpdated: (next: ConfigOperator[]) => Promise<void>;
   onRefreshFromSheet: () => Promise<void>;
   onAuthError: (err: unknown) => boolean;
@@ -49,6 +52,7 @@ export function UsersView({
   operators,
   currentEmployeeId,
   isOnline,
+  onGasUrlChanged,
   onOperatorsUpdated,
   onRefreshFromSheet,
   onAuthError,
@@ -73,6 +77,7 @@ export function UsersView({
   const [pinModalValue, setPinModalValue] = useState('');
 
   const [busy, setBusy] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -115,8 +120,32 @@ export function UsersView({
     }
     writeGasUsersUrl(trimmed);
     setSavedGasUrl(trimmed);
+    onGasUrlChanged?.(trimmed);
     if (trimmed) setMode('gas');
     showMsg('success', trimmed ? 'Apps Script URL saved.' : 'Apps Script URL cleared.');
+  };
+
+  const pdaShareLink =
+    canUseGas && typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}?gas=${encodeURIComponent(savedGasUrl)}`
+      : '';
+
+  const handleCopyShareLink = async () => {
+    if (!pdaShareLink) return;
+    try {
+      await navigator.clipboard.writeText(pdaShareLink);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = pdaShareLink;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    }
   };
 
   const handleRefresh = async () => {
@@ -461,6 +490,43 @@ export function UsersView({
                   {t('usersAdminPinNote')}
                 </p>
               </div>
+              {pdaShareLink && (
+                <div className="space-y-1.5 rounded-md border border-emerald-200 bg-[#ecfdf5] p-2.5">
+                  <div className="text-[11px] font-bold text-[#065f46]">
+                    {t('pdaShareLinkTitle')}
+                  </div>
+                  <p className="text-[10px] leading-4 text-[#047857]">
+                    {t('pdaShareLinkDesc')}
+                  </p>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      readOnly
+                      value={pdaShareLink}
+                      dir="ltr"
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="min-h-[34px] flex-1 rounded border border-emerald-300 bg-white px-2 font-mono text-[10px] text-[#0f172a]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyShareLink()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded bg-[#059669] px-2.5 text-[10px] font-bold text-white hover:bg-[#047857]"
+                    >
+                      {copiedLink ? (
+                        <>
+                          <Check className="h-3 w-3" aria-hidden="true" />
+                          {t('pdaShareLinkCopied')}
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          {t('pdaShareLinkCopy')}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <p className="rounded border border-amber-200 bg-[#fffbeb] px-2.5 py-2 text-[11px] text-[#92400e]">

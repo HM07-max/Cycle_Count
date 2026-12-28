@@ -32,7 +32,6 @@ import {
   type ZoneRouteRule,
 } from './types';
 import {
-  FirebaseAuthConfigurationError,
   clearAccessToken,
   googleSignIn,
   initAuth,
@@ -75,9 +74,19 @@ import {
 import {
   bootstrapAdminViaGas,
   bootstrapFirstAdminDirect,
+  fetchSnapshotViaGas,
   isValidGasExecUrl,
   readGasUsersUrl,
+  syncBatchViaGas,
+  writeGasUsersUrl,
 } from './lib/userService';
+import {
+  fetchSharedDataManifestViaDrive,
+  fetchSharedDataManifestViaGasSafe,
+  pullSharedDataFromManifest,
+  readSyncedDataVersion,
+  type SharedDataProgress,
+} from './lib/sharedDataService';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CountEntryView } from './components/CountEntryView';
 import { SignedOutView } from './components/SignedOutView';
@@ -106,8 +115,30 @@ const UsersView = lazy(() =>
 const BACKOFF_DELAYS_MS = [5_000, 15_000, 45_000] as const;
 const RECONNECT_DEBOUNCE_MS = 1_500;
 
+function readAndStoreGasUrlFromQuery(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const gasParam = (params.get('gas') ?? '').trim();
+    if (gasParam && isValidGasExecUrl(gasParam)) {
+      writeGasUsersUrl(gasParam);
+      params.delete('gas');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      return gasParam;
+    }
+  } catch {
+    // Ignore URL parsing errors
+  }
+  return readGasUsersUrl();
+}
+
 export default function App() {
   const { t } = useI18n();
+
+  const [gasUrl, setGasUrl] = useState<string>(() => readAndStoreGasUrlFromQuery());
+  const [hasSessionPin, setHasSessionPin] = useState(false);
 
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [isHydratingDb, setIsHydratingDb] = useState(true);
@@ -155,6 +186,10 @@ export default function App() {
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [sharedPullProgress, setSharedPullProgress] = useState<{
+    version: string;
+    progress: SharedDataProgress;
+  } | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(
     null
   );
@@ -164,10 +199,16 @@ export default function App() {
   const autoSyncTimerRef = useRef<number | null>(null);
   const backoffAttemptRef = useRef(0);
   const authExpiredPauseRef = useRef(false);
+  const sharedPullInFlightRef = useRef(false);
+  const checkedDriveManifestKeyRef = useRef('');
 
-  // Latest-state refs so debounced timers never read stale closures
+  // Latest-state refs so debounced timers never read stale closures.
+  // verifiedPinRef stays strictly in React memory (never persisted anywhere).
   const isOnlineRef = useRef(isOnline);
   const tokenRef = useRef(token);
+  const gasUrlRef = useRef(gasUrl);
+  const verifiedOperatorRef = useRef(verifiedOperator);
+  const verifiedPinRef = useRef('');
   const mappingRef = useRef(mapping);
   const localCountsRef = useRef(localCounts);
   const zonesRef = useRef(zones);
@@ -180,6 +221,8 @@ export default function App() {
   useEffect(() => {
     isOnlineRef.current = isOnline;
     tokenRef.current = token;
+    gasUrlRef.current = gasUrl;
+    verifiedOperatorRef.current = verifiedOperator;
     mappingRef.current = mapping;
     localCountsRef.current = localCounts;
     zonesRef.current = zones;
@@ -191,6 +234,8 @@ export default function App() {
   }, [
     isOnline,
     token,
+    gasUrl,
+    verifiedOperator,
     mapping,
     localCounts,
     zones,
@@ -307,6 +352,83 @@ export default function App() {
     }
   }, []);
 
+  const runAutoPullIfNewer = useCallback(
+    async (
+      source:
+        | { mode: 'drive'; accessToken: string; spreadsheetId: string }
+        | { mode: 'gas'; gasUrl: string; employeeId: string; pin: string }
+    ) => {
+      if (sharedPullInFlightRef.current || !isOnlineRef.current) return;
+      sharedPullInFlightRef.current = true;
+      try {
+        const manifest =
+          source.mode === 'drive'
+            ? await fetchSharedDataManifestViaDrive(
+                source.accessToken,
+                source.spreadsheetId
+              )
+            : await fetchSharedDataManifestViaGasSafe(
+                source.gasUrl,
+                source.employeeId,
+                source.pin
+              );
+        if (!manifest) return;
+        const currentVer = readSyncedDataVersion();
+        if (currentVer === manifest.version) return;
+
+        setSharedPullProgress({
+          version: manifest.version,
+          progress: { pct: 2, label: '...' },
+        });
+        await pullSharedDataFromManifest({
+          manifest,
+          source:
+            source.mode === 'drive'
+              ? { mode: 'drive', accessToken: source.accessToken }
+              : {
+                  mode: 'gas',
+                  gasUrl: source.gasUrl,
+                  employeeId: source.employeeId,
+                  pin: source.pin,
+                },
+          onProgress: (progress) =>
+            setSharedPullProgress({ version: manifest.version, progress }),
+        });
+        await refreshCatalogStats();
+        showNotice(
+          'success',
+          t('sharedDataPulledNotice', { version: manifest.version })
+        );
+      } catch (err) {
+        if (!handleAuthError(err)) {
+          showNotice(
+            'error',
+            err instanceof Error
+              ? err.message
+              : 'Failed to sync shared data automatically.'
+          );
+        }
+      } finally {
+        sharedPullInFlightRef.current = false;
+        setSharedPullProgress(null);
+      }
+    },
+    [handleAuthError, refreshCatalogStats, showNotice, t]
+  );
+
+  // Auto-check Drive Data_Manifest for Google-authenticated phones/tablets
+  useEffect(() => {
+    if (!token || !mapping || !isOnline) return;
+    const key = mapping.spreadsheetId;
+    if (checkedDriveManifestKeyRef.current === key) return;
+    checkedDriveManifestKeyRef.current = key;
+    void runAutoPullIfNewer({
+      mode: 'drive',
+      accessToken: token,
+      spreadsheetId: mapping.spreadsheetId,
+    });
+  }, [isOnline, mapping, runAutoPullIfNewer, token]);
+
   // Hydrate offline IndexedDB data
   useEffect(() => {
     let mounted = true;
@@ -377,12 +499,22 @@ export default function App() {
         backoffAttemptRef.current = 0;
         setAutoSyncStatus({ kind: 'active' });
       }
-    } catch (error) {
-      setAuthNotice(
-        error instanceof FirebaseAuthConfigurationError
-          ? error.message
-          : t('signInCancelled')
-      );
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'auth/unauthorized-domain') {
+        const host =
+          typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthNotice(
+          `${t('signInCancelled')} (${code}: add "${host}" in Firebase Auth Authorized domains)`
+        );
+      } else if (code) {
+        setAuthNotice(`${t('signInCancelled')} (${code})`);
+      } else {
+        setAuthNotice(t('signInCancelled'));
+      }
     } finally {
       setIsLoggingIn(false);
     }
@@ -398,16 +530,38 @@ export default function App() {
   const performLogout = async () => {
     clearAutoSyncTimer();
     backoffAttemptRef.current = 0;
-    await logout();
+    checkedDriveManifestKeyRef.current = '';
+    const hadGoogleToken = Boolean(tokenRef.current);
+    const keepPinOnlyScreen = !hadGoogleToken && isValidGasExecUrl(gasUrlRef.current);
+    // Clear in-memory operator PIN immediately on logout
+    verifiedPinRef.current = '';
+    setHasSessionPin(false);
     setVerifiedOperator(null);
+    verifiedOperatorRef.current = null;
     setVerifiedRole(null);
     setActiveTab('count');
-    setToken(null);
-    tokenRef.current = null;
-    setUser(null);
-    setNeedsAuth(true);
-    setOfflineModeAccepted(false);
-    setExplicitSignedOut(true);
+
+    if (hadGoogleToken) {
+      await logout();
+      setToken(null);
+      tokenRef.current = null;
+      setUser(null);
+      setNeedsAuth(true);
+      setOfflineModeAccepted(false);
+      setExplicitSignedOut(true);
+    } else if (keepPinOnlyScreen) {
+      // Shared warehouse PDA: return directly to Employee ID + PIN login
+      setOfflineModeAccepted(true);
+      setExplicitSignedOut(false);
+    } else {
+      await logout();
+      setToken(null);
+      tokenRef.current = null;
+      setUser(null);
+      setNeedsAuth(true);
+      setOfflineModeAccepted(false);
+      setExplicitSignedOut(true);
+    }
   };
 
   const handleLogoutClick = () => {
@@ -426,8 +580,12 @@ export default function App() {
   };
 
   const handleOperatorVerified = useCallback(
-    (employeeId: string | null, role?: UserRole | null) => {
+    (employeeId: string | null, role?: UserRole | null, sessionPin?: string) => {
       setVerifiedOperator(employeeId);
+      verifiedOperatorRef.current = employeeId;
+      const cleanPin = employeeId && sessionPin ? sessionPin.trim() : '';
+      verifiedPinRef.current = cleanPin;
+      setHasSessionPin(Boolean(cleanPin));
       const nextRole = employeeId ? role ?? 'USER' : null;
       setVerifiedRole(nextRole);
       if (nextRole === 'USER') {
@@ -437,8 +595,77 @@ export default function App() {
             : prev
         );
       }
+
+      // Hydrate Control mapping + public operator roster from Apps Script (zero hashes)
+      if (
+        employeeId &&
+        cleanPin &&
+        isOnlineRef.current &&
+        isValidGasExecUrl(gasUrlRef.current)
+      ) {
+        const activeGas = gasUrlRef.current;
+        void (async () => {
+          try {
+            const snap = await fetchSnapshotViaGas(activeGas, employeeId, cleanPin);
+            if (!snap.ok) return;
+            if (snap.mapping) {
+              const curLocks =
+                mappingRef.current?.spreadsheetId === snap.mapping.spreadsheetId
+                  ? mappingRef.current.lockedRounds
+                  : readPersistedLockedRounds(snap.mapping.spreadsheetId) ?? [];
+              const nextMapping: SpreadsheetMapping = {
+                spreadsheetId: snap.mapping.spreadsheetId,
+                spreadsheetName: snap.mapping.spreadsheetName,
+                configTab: snap.mapping.configTab,
+                zoneTab: mappingRef.current?.zoneTab || 'Zone',
+                rawAuditTab: snap.mapping.rawAuditTab,
+                cycleCountTab: snap.mapping.cycleCountTab,
+                dataVersion: snap.mapping.dataVersion,
+                lockedRounds: curLocks,
+                lastBootstrappedAt: new Date().toISOString(),
+              };
+              const mergedOps: ConfigOperator[] = (snap.users ?? []).map((u) => {
+                const existing = operatorsRef.current.find(
+                  (o) => o.employeeId === u.employeeId
+                );
+                return {
+                  employeeId: u.employeeId,
+                  active: u.active,
+                  role: u.role,
+                  pinSha256: existing?.pinSha256 ?? 'SERVER_MANAGED',
+                };
+              });
+              setMapping(nextMapping);
+              mappingRef.current = nextMapping;
+              if (mergedOps.length > 0) {
+                setOperators(mergedOps);
+                operatorsRef.current = mergedOps;
+              }
+              await saveBootstrapSnapshot({
+                key: 'current',
+                mapping: nextMapping,
+                operators: mergedOps.length > 0 ? mergedOps : operatorsRef.current,
+                zones: zonesRef.current,
+                expectedKeys: expectedKeysRef.current,
+                cycleCountRows: cycleCountRowsRef.current,
+                rawAuditRows: rawAuditRowsRef.current,
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          } catch {
+            // Non-blocking hydration failure
+          }
+          // Auto-download latest published shared dataset if newer than local version
+          await runAutoPullIfNewer({
+            mode: 'gas',
+            gasUrl: activeGas,
+            employeeId,
+            pin: cleanPin,
+          });
+        })();
+      }
     },
-    []
+    [runAutoPullIfNewer]
   );
 
   const handleOperatorsUpdated = useCallback(
@@ -465,9 +692,9 @@ export default function App() {
   const handleBootstrapFirstAdmin = useCallback(
     async (employeeId: string, pin: string) => {
       const normId = normalizeKeyPart(employeeId);
-      const gasUrl = readGasUsersUrl();
-      if (isOnlineRef.current && isValidGasExecUrl(gasUrl)) {
-        const res = await bootstrapAdminViaGas(gasUrl, normId, pin);
+      const activeGasUrl = gasUrlRef.current || readGasUsersUrl();
+      if (isOnlineRef.current && isValidGasExecUrl(activeGasUrl)) {
+        const res = await bootstrapAdminViaGas(activeGasUrl, normId, pin);
         if (!res.ok) {
           throw new Error(res.error || 'Failed to create first Admin.');
         }
@@ -480,7 +707,10 @@ export default function App() {
           },
         ];
         await handleOperatorsUpdated(nextOps);
+        verifiedPinRef.current = pin.trim();
+        setHasSessionPin(true);
         setVerifiedOperator(normId);
+        verifiedOperatorRef.current = normId;
         setVerifiedRole('ADMIN');
         showNotice('success', t('usersUpdated'));
         return;
@@ -494,7 +724,10 @@ export default function App() {
           pin
         );
         await handleOperatorsUpdated(nextOps);
+        verifiedPinRef.current = pin.trim();
+        setHasSessionPin(true);
         setVerifiedOperator(normId);
+        verifiedOperatorRef.current = normId;
         setVerifiedRole('ADMIN');
         showNotice('success', t('usersUpdated'));
         return;
@@ -708,21 +941,35 @@ export default function App() {
     ): Promise<SyncBatchResult | null> => {
       const activeToken = tokenRef.current;
       const activeMapping = mappingRef.current;
-      if (!activeToken || !activeMapping || entries.length === 0) return null;
+      const activeGasUrl = gasUrlRef.current;
+      const activeEmp = verifiedOperatorRef.current;
+      const activePin = verifiedPinRef.current;
+      const canUseToken = Boolean(activeToken && activeMapping);
+      const canUseGas = Boolean(
+        isValidGasExecUrl(activeGasUrl) && activeEmp && activePin
+      );
+      if ((!canUseToken && !canUseGas) || entries.length === 0) return null;
       if (syncInFlightRef.current) return null;
 
       syncInFlightRef.current = true;
       setIsSyncing(true);
       try {
-        const result = await syncBatchToSheet({
-          accessToken: activeToken,
-          mapping: activeMapping,
-          entries,
-          zones: zonesRef.current,
-          expectedKeys: expectedKeysRef.current,
-          hasZoneCatalog: Boolean(catalogStatsRef.current.zone?.uniqueCount),
-          hasOnHandCatalog: Boolean(catalogStatsRef.current.onHand?.uniqueCount),
-        });
+        const result = canUseToken && activeToken && activeMapping
+          ? await syncBatchToSheet({
+              accessToken: activeToken,
+              mapping: activeMapping,
+              entries,
+              zones: zonesRef.current,
+              expectedKeys: expectedKeysRef.current,
+              hasZoneCatalog: Boolean(catalogStatsRef.current.zone?.uniqueCount),
+              hasOnHandCatalog: Boolean(catalogStatsRef.current.onHand?.uniqueCount),
+            })
+          : await syncBatchViaGas({
+              gasUrl: activeGasUrl,
+              employeeId: activeEmp!,
+              pin: activePin,
+              entries,
+            });
 
         const nowIso = new Date().toISOString();
         const acceptedSet = new Set(result.accepted);
@@ -762,7 +1009,11 @@ export default function App() {
         setLastSyncResult(result);
 
         // Merge newly appended audit records locally instead of re-downloading all 4 tabs
-        if (result.appendedRecords && result.appendedRecords.length > 0) {
+        if (
+          activeMapping &&
+          result.appendedRecords &&
+          result.appendedRecords.length > 0
+        ) {
           const curAudit = rawAuditRowsRef.current;
           const existingIds = new Set(curAudit.map((r) => r.clientRecordId));
           const newRecords = result.appendedRecords.filter(
@@ -824,11 +1075,17 @@ export default function App() {
             clearAutoSyncTimer();
             autoSyncTimerRef.current = window.setTimeout(() => {
               autoSyncTimerRef.current = null;
+              const canRetryToken = Boolean(
+                tokenRef.current && mappingRef.current && !authExpiredPauseRef.current
+              );
+              const canRetryGas = Boolean(
+                isValidGasExecUrl(gasUrlRef.current) &&
+                  verifiedOperatorRef.current &&
+                  verifiedPinRef.current
+              );
               if (
                 isOnlineRef.current &&
-                tokenRef.current &&
-                mappingRef.current &&
-                !authExpiredPauseRef.current &&
+                (canRetryToken || canRetryGas) &&
                 !syncInFlightRef.current
               ) {
                 const pendingNow = localCountsRef.current.filter(
@@ -852,11 +1109,17 @@ export default function App() {
 
   const scheduleAutoSync = useCallback(
     (reason: 'reconnect' | 'location_complete') => {
+      const canRunToken = Boolean(
+        tokenRef.current && mappingRef.current && !authExpiredPauseRef.current
+      );
+      const canRunGas = Boolean(
+        isValidGasExecUrl(gasUrlRef.current) &&
+          verifiedOperatorRef.current &&
+          verifiedPinRef.current
+      );
       if (
         !isOnlineRef.current ||
-        !tokenRef.current ||
-        !mappingRef.current ||
-        authExpiredPauseRef.current ||
+        (!canRunToken && !canRunGas) ||
         syncInFlightRef.current
       ) {
         return;
@@ -870,11 +1133,17 @@ export default function App() {
       const delayMs = reason === 'location_complete' ? 300 : RECONNECT_DEBOUNCE_MS;
       autoSyncTimerRef.current = window.setTimeout(() => {
         autoSyncTimerRef.current = null;
+        const stillToken = Boolean(
+          tokenRef.current && mappingRef.current && !authExpiredPauseRef.current
+        );
+        const stillGas = Boolean(
+          isValidGasExecUrl(gasUrlRef.current) &&
+            verifiedOperatorRef.current &&
+            verifiedPinRef.current
+        );
         if (
           !isOnlineRef.current ||
-          !tokenRef.current ||
-          !mappingRef.current ||
-          authExpiredPauseRef.current ||
+          (!stillToken && !stillGas) ||
           syncInFlightRef.current
         ) {
           return;
@@ -998,15 +1267,22 @@ export default function App() {
     );
   };
 
+  const isGasConfigured = isValidGasExecUrl(gasUrl);
+  const canSyncViaGas =
+    isGasConfigured && Boolean(verifiedOperator) && hasSessionPin;
+
   const autoSyncLabel = useMemo(() => {
-    if (autoSyncStatus.kind === 'paused_auth' || !token) {
-      return t('autoSyncPausedAuth');
-    }
     if (autoSyncStatus.kind === 'backoff' && autoSyncStatus.secs) {
       return t('autoSyncBackingOff', { secs: autoSyncStatus.secs });
     }
-    return t('autoSyncOn');
-  }, [autoSyncStatus, t, token]);
+    if (token && autoSyncStatus.kind !== 'paused_auth') {
+      return t('autoSyncOn');
+    }
+    if (canSyncViaGas) {
+      return t('pinOnlyAutoSyncLabel');
+    }
+    return t('autoSyncPausedAuth');
+  }, [autoSyncStatus, canSyncViaGas, t, token]);
 
   const navItems = useMemo(() => {
     if (verifiedOperator && verifiedRole === 'USER') {
@@ -1049,7 +1325,7 @@ export default function App() {
     );
   }
 
-  const canEnterOffline = hasLocalData && !explicitSignedOut;
+  const canEnterOffline = (hasLocalData || isGasConfigured) && !explicitSignedOut;
   if (needsAuth && !offlineModeAccepted && !canEnterOffline) {
     return (
       <SignedOutView
@@ -1061,6 +1337,13 @@ export default function App() {
           setExplicitSignedOut(false);
           setOfflineModeAccepted(true);
         }}
+        onConnectViaGas={(url) => {
+          setGasUrl(url);
+          gasUrlRef.current = url;
+          setExplicitSignedOut(false);
+          setOfflineModeAccepted(true);
+          setActiveTab('count');
+        }}
       />
     );
   }
@@ -1070,7 +1353,7 @@ export default function App() {
   const rejectedCount = localCounts.filter((c) => c.status === 'REJECTED').length;
 
   const canBootstrapAdmin = Boolean(
-    (token && mapping) || (isOnline && isValidGasExecUrl(readGasUsersUrl()))
+    (token && mapping) || (isOnline && isGasConfigured)
   );
 
   const isWideTab = activeTab === 'reconcile' || activeTab === 'users';
@@ -1089,8 +1372,30 @@ export default function App() {
           isWideTab ? 'sm:max-w-5xl' : 'sm:max-w-[460px]'
         }`}
       >
-        {/* Non-blocking Offline / Auth-Expired Reconnect Bar */}
-        {(!token || autoSyncStatus.kind === 'paused_auth') && (
+        {/* Non-blocking Status Bar: PIN-only connected OR Offline / Auth-Expired */}
+        {!token && isGasConfigured ? (
+          <div
+            className={`flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] font-semibold ${
+              canSyncViaGas
+                ? 'border-emerald-200 bg-[#ecfdf5] text-[#065f46]'
+                : 'border-blue-200 bg-[#eff6ff] text-[#1e3a8a]'
+            }`}
+          >
+            <span className="truncate">
+              {canSyncViaGas ? t('pinOnlyBanner') : t('pinOnlySyncHint')}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setOfflineModeAccepted(false);
+                setExplicitSignedOut(true);
+              }}
+              className="shrink-0 rounded border border-current/25 bg-white/80 px-2 py-0.5 text-[10px] font-bold hover:bg-white"
+            >
+              {t('pinOnlyChangeServer')}
+            </button>
+          </div>
+        ) : (!token || autoSyncStatus.kind === 'paused_auth') ? (
           <div className="flex items-center justify-between gap-2 border-b border-amber-300 bg-[#fef3c7] px-3 py-1.5 text-[11px] font-semibold text-[#92400e]">
             <span className="truncate">
               {autoSyncStatus.kind === 'paused_auth'
@@ -1109,6 +1414,37 @@ export default function App() {
                   ? t('connectGoogle')
                   : t('noNetwork')}
             </button>
+          </div>
+        ) : null}
+
+        {/* Auto-Update Shared Data Progress Banner */}
+        {sharedPullProgress && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="border-b border-[#bfdbfe] bg-[#eff6ff] px-3.5 py-2"
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#1e3a8a]">
+              <span className="truncate">
+                {t('sharedDataAutoUpdating', {
+                  version: sharedPullProgress.version,
+                })}
+              </span>
+              <span className="shrink-0 font-mono tabular-nums">
+                {sharedPullProgress.progress.pct}%
+              </span>
+            </div>
+            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#dbeafe]">
+              <div
+                className="h-full rounded-full bg-[#1f68d8] transition-all"
+                style={{
+                  width: `${Math.max(4, Math.min(100, sharedPullProgress.progress.pct))}%`,
+                }}
+              />
+            </div>
+            <div className="mt-0.5 truncate font-mono text-[10px] text-[#3b82f6]">
+              {sharedPullProgress.progress.label}
+            </div>
           </div>
         )}
 
@@ -1141,6 +1477,7 @@ export default function App() {
               verifiedRole={verifiedRole}
               activeRound={activeRound}
               isOnline={isOnline}
+              gasUrl={gasUrl}
               canBootstrapAdmin={canBootstrapAdmin}
               syncedCount={acceptedCount}
               pendingCount={pendingCount}
@@ -1170,7 +1507,10 @@ export default function App() {
                 verifiedOperator={verifiedOperator}
                 isOnline={isOnline}
                 hasGoogleAuth={Boolean(token)}
+                canSyncViaGas={canSyncViaGas}
+                isGasConfigured={isGasConfigured}
                 onConnectGoogle={handleLogin}
+                onGoToLogin={() => setActiveTab('count')}
                 isSyncing={isSyncing}
                 autoSyncLabel={autoSyncLabel}
                 lastSyncResult={lastSyncResult}
@@ -1231,6 +1571,10 @@ export default function App() {
                   operators={operators}
                   currentEmployeeId={verifiedOperator}
                   isOnline={isOnline}
+                  onGasUrlChanged={(nextUrl) => {
+                    setGasUrl(nextUrl);
+                    gasUrlRef.current = nextUrl;
+                  }}
                   onOperatorsUpdated={handleOperatorsUpdated}
                   onRefreshFromSheet={handleRefreshFromSheet}
                   onAuthError={handleAuthError}
@@ -1258,6 +1602,7 @@ export default function App() {
                   catalogStats.onHand?.uniqueCount ?? expectedKeys.length
                 }
                 verifiedOperator={verifiedOperator}
+                verifiedRole={verifiedRole}
                 isOnline={isOnline}
                 catalogStats={catalogStats}
                 pendingCount={pendingCount}

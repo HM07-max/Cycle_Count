@@ -105,12 +105,17 @@ interface CountEntryViewProps {
   verifiedRole: UserRole | null;
   activeRound: string;
   isOnline: boolean;
+  gasUrl?: string;
   canBootstrapAdmin: boolean;
   syncedCount: number;
   pendingCount: number;
   rejectedCount: number;
   onRoundChange: (round: string) => void;
-  onOperatorVerified: (employeeId: string | null, role?: UserRole | null) => void;
+  onOperatorVerified: (
+    employeeId: string | null,
+    role?: UserRole | null,
+    sessionPin?: string
+  ) => void;
   onBootstrapFirstAdmin: (employeeId: string, pin: string) => Promise<void>;
   onLocationComplete: () => void;
   onSaveLocalCount: (entry: LocalCountEntry) => Promise<void>;
@@ -134,6 +139,7 @@ export function CountEntryView({
   verifiedRole,
   activeRound,
   isOnline,
+  gasUrl,
   canBootstrapAdmin,
   syncedCount,
   pendingCount,
@@ -151,7 +157,11 @@ export function CountEntryView({
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const lockedRounds = mapping?.lockedRounds ?? [];
   const isRoundLocked = lockedRounds.includes(activeRound);
-  const hasConfigOperators = operators.length > 0;
+  const [gasNeedsBootstrap, setGasNeedsBootstrap] = useState(false);
+  const effectiveGasUrl = gasUrl ?? readGasUsersUrl();
+  const canUseGasOnline = isOnline && isValidGasExecUrl(effectiveGasUrl);
+  const hasConfigOperators =
+    !gasNeedsBootstrap && (operators.length > 0 || canUseGasOnline);
 
   const [screen, setScreen] = useState<PdaScreen>(
     verifiedOperator ? 'zone' : 'login'
@@ -890,18 +900,20 @@ export function CountEntryView({
       let resolvedRole: UserRole = 'USER';
       let disabledAccount = false;
 
-      const gasUrl = readGasUsersUrl();
+      const activeGasUrl = gasUrl ?? readGasUsersUrl();
       let triedGas = false;
-      if (isOnline && isValidGasExecUrl(gasUrl)) {
+      if (isOnline && isValidGasExecUrl(activeGasUrl)) {
         try {
           triedGas = true;
-          const res = await loginViaGas(gasUrl, empId, submittedPin);
+          const res = await loginViaGas(activeGasUrl, empId, submittedPin);
           if (res.ok && res.user) {
             authenticated = true;
             resolvedRole = res.user.role === 'ADMIN' ? 'ADMIN' : 'USER';
+            setGasNeedsBootstrap(false);
           } else if (res.error?.toLowerCase().includes('disabled')) {
             disabledAccount = true;
           } else if (res.needsBootstrap) {
+            setGasNeedsBootstrap(true);
             setAuthError(t('errNoConfigUsers'));
             return;
           }
@@ -952,7 +964,8 @@ export function CountEntryView({
       setFailedAttempts(0);
       setLockUntil(0);
       setPinInput('');
-      onOperatorVerified(empId, resolvedRole);
+      // Pass submittedPin strictly in memory so App can sync via Apps Script without storing plaintext
+      onOperatorVerified(empId, resolvedRole, submittedPin);
       setScreen('zone');
     } finally {
       setIsSubmittingLogin(false);

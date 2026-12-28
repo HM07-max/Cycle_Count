@@ -210,4 +210,48 @@ export const ar: Record<TranslationKey, string> = {
   qaWizardConfirmResetTitle: 'تصفير مؤشر المعالج المحلي؟',
   qaWizardConfirmResetDesc:
     'يعيد ضبط عدادات التقدم على هذا الجهاز فقط دون حذف أي مجلد أو شيت من Google Drive.',
+
+  // وضع أجهزة PDA بدون حساب Google
+  pinOnlyToggle: 'لا يوجد حساب Google على هذا الجهاز؟ الدخول برمز الموظف وPIN',
+  pinOnlyTitle: 'وضع أجهزة المستودع (PIN فقط)',
+  pinOnlyDesc:
+    'ألصق رابط Apps Script Web App (/exec) مرة واحدة فقط. بعدها يدخل الموظف برمز الموظف وPIN دون الحاجة لأي حساب Google.',
+  pinOnlyConnectBtn: 'التحقق وفتح دخول PIN',
+  pinOnlyChecking: 'جارٍ التحقق من الرابط...',
+  pinOnlyInvalidUrl:
+    'الرابط غير صالح. يجب أن يبدأ بـ https://script.google.com/ وينتهي بـ /exec',
+  pinOnlyBanner: 'متصل عبر Apps Script (PIN فقط — بدون حساب Google)',
+  pinOnlySyncHint: 'أعد إدخال رمز الموظف وPIN لمزامنة الحركات المعلّقة.',
+  pinOnlyAutoSyncLabel: 'المزامنة التلقائية مفعّلة عبر Apps Script (PIN في الذاكرة فقط)',
+  pinOnlySyncBtnLabel: 'أدخل PIN للمزامنة',
+  pinOnlyLoginNeeded: 'سجّل الدخول برمز الموظف وPIN أولًا لإتمام المزامنة.',
+  pinOnlyChangeServer: 'تغيير الرابط',
+  pdaShareLinkTitle: 'رابط مباشر لأجهزة PDA (بدون حساب Google)',
+  pdaShareLinkDesc:
+    'افتح هذا الرابط مرة واحدة على أي جهاز PDA. يحفظ رابط الخادم ويفتح شاشة رمز الموظف وPIN مباشرة.',
+  pdaShareLinkCopy: 'نسخ الرابط',
+  pdaShareLinkCopied: 'تم النسخ!',
+
+  // نشر وتحميل الداتا المشتركة لكل الأجهزة (للأدمن)
+  sharedDataTitle: 'تحميل ونشر الداتا (لكل الأجهزة)',
+  sharedDataDesc:
+    'للأدمن فقط: يرفع ملفات Zone وOn-Hand وMaster وحالة التوزيع (51/51) كنسخة مضغوطة ومقسّمة على Google Drive، بحيث يسحبها كل موبايل وجهاز PDA تلقائيًا عند تسجيل الدخول.',
+  sharedDataVersionLabel: 'الإصدار النشط',
+  sharedDataNotSynced: 'لم يُنشر أو يُسحَب إصدار بعد',
+  sharedDataPublishBtn: 'تحميل / نشر الداتا لكل الأجهزة',
+  sharedDataPublishing: 'جارٍ رفع ونشر الداتا...',
+  sharedDataPullBtn: 'سحب آخر إصدار الآن',
+  sharedDataPulling: 'جارٍ تحميل الداتا...',
+  sharedDataNeedGoogle:
+    'اربط حساب Google وملف التحكم (QA_CycleCount_Control) لنشر الداتا لكل الأجهزة.',
+  sharedDataNeedCatalog:
+    'استورد ملف CSV واحدًا على الأقل (Zone / On-Hand / Master) على هذا الجهاز قبل النشر.',
+  sharedDataConfirmTitle: 'نشر الداتا لكل الأجهزة؟',
+  sharedDataConfirmDesc:
+    'سيُرفع ملف مضغوط لبيانات Zone وOn-Hand وMaster وحالة التوزيع إلى مجلد _AppSharedData على Google Drive ويُحدَّث تبويب Data_Manifest في ملف التحكم. كل موبايل/PDA سيسحب التحديث تلقائيًا عند الدخول.',
+  sharedDataPublishedNotice: 'تم نشر الإصدار {version} بنجاح — كل الأجهزة ستُحدَّث تلقائيًا عند الدخول.',
+  sharedDataPulledNotice: 'تم تحديث بيانات الجهاز إلى الإصدار {version}.',
+  sharedDataUpToDate: 'هذا الجهاز يحتوي بالفعل على أحدث إصدار ({version}).',
+  sharedDataNoPublished: 'لا توجد نسخة بيانات منشورة بعد على Google Drive.',
+  sharedDataAutoUpdating: 'جارٍ تحميل الداتا المشتركة ({version})...',
 };

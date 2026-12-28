@@ -208,6 +208,50 @@ export const en = {
   qaWizardConfirmResetTitle: 'Reset Local Wizard Progress?',
   qaWizardConfirmResetDesc:
     'Clears only the local cursor counters on this device. No Google Drive folders or spreadsheets are deleted.',
+
+  // PIN-Only PDA Mode (no Google account)
+  pinOnlyToggle: 'No Google account on this device? Login with Employee ID + PIN',
+  pinOnlyTitle: 'Warehouse PDA Mode (PIN Only)',
+  pinOnlyDesc:
+    'Paste the Apps Script Web App (/exec) link once. After that, operators only need their Employee ID + PIN — no Google account required.',
+  pinOnlyConnectBtn: 'Verify & Open PIN Login',
+  pinOnlyChecking: 'Checking link...',
+  pinOnlyInvalidUrl:
+    'Invalid link. Must start with https://script.google.com/ and include /exec',
+  pinOnlyBanner: 'Connected via Apps Script (PIN-only — no Google account)',
+  pinOnlySyncHint: 'Re-enter Employee ID + PIN to sync pending counts.',
+  pinOnlyAutoSyncLabel: 'Auto-Sync active via Apps Script (PIN verified in memory)',
+  pinOnlySyncBtnLabel: 'Enter PIN to Sync',
+  pinOnlyLoginNeeded: 'Please log in with your Employee ID and PIN first to sync.',
+  pinOnlyChangeServer: 'Change Server',
+  pdaShareLinkTitle: 'Direct PDA Link (No Google Account)',
+  pdaShareLinkDesc:
+    'Open this link once on any warehouse PDA. It saves the server link and opens Employee ID + PIN login directly.',
+  pdaShareLinkCopy: 'Copy Link',
+  pdaShareLinkCopied: 'Copied!',
+
+  // Shared Data Publish & Auto-Load (Admin)
+  sharedDataTitle: 'Publish / Loading Data (All Devices)',
+  sharedDataDesc:
+    'Admin-only: uploads Zone, On-Hand, Master, and QA setup progress (51/51) as compact chunks to Google Drive so every phone and PDA auto-downloads the latest version on login.',
+  sharedDataVersionLabel: 'Active Version',
+  sharedDataNotSynced: 'Not published / synced yet',
+  sharedDataPublishBtn: 'Loading / Publish Data to All Devices',
+  sharedDataPublishing: 'Publishing data...',
+  sharedDataPullBtn: 'Pull Latest Data Now',
+  sharedDataPulling: 'Downloading data...',
+  sharedDataNeedGoogle:
+    'Connect Google and link the Control Sheet (QA_CycleCount_Control) to publish data to all devices.',
+  sharedDataNeedCatalog:
+    'Import at least one CSV file (Zone / On-Hand / Master) on this device before publishing.',
+  sharedDataConfirmTitle: 'Publish Data to All Devices?',
+  sharedDataConfirmDesc:
+    'Uploads compact snapshots of Zone, On-Hand, Master, and QA setup status to _AppSharedData in Google Drive and updates Data_Manifest in your Control Sheet. Phones and PDAs will auto-download it on next login.',
+  sharedDataPublishedNotice: 'Published {version} to Drive — all devices will auto-update on login.',
+  sharedDataPulledNotice: 'Shared data updated to {version}.',
+  sharedDataUpToDate: 'This device already has the latest data ({version}).',
+  sharedDataNoPublished: 'No shared data snapshot has been published yet.',
+  sharedDataAutoUpdating: 'Loading shared data ({version})...',
 } as const;
 
 export type TranslationKey = keyof typeof en;

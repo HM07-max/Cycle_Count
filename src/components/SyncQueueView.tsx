@@ -36,7 +36,10 @@ interface SyncQueueViewProps {
   verifiedOperator: string | null;
   isOnline: boolean;
   hasGoogleAuth: boolean;
+  canSyncViaGas?: boolean;
+  isGasConfigured?: boolean;
   onConnectGoogle: () => void;
+  onGoToLogin?: () => void;
   isSyncing: boolean;
   autoSyncLabel?: string | null;
   lastSyncResult: SyncBatchResult | null;
@@ -58,7 +61,10 @@ export function SyncQueueView({
   verifiedOperator,
   isOnline,
   hasGoogleAuth,
+  canSyncViaGas = false,
+  isGasConfigured = false,
   onConnectGoogle,
+  onGoToLogin,
   isSyncing,
   autoSyncLabel = null,
   lastSyncResult,
@@ -152,12 +158,18 @@ export function SyncQueueView({
     [localCounts]
   );
 
+  const canSyncNow = hasGoogleAuth || canSyncViaGas;
+
   const handleSyncClick = () => {
-    if (!hasGoogleAuth) {
-      onConnectGoogle();
+    if (!canSyncNow) {
+      if (isGasConfigured && onGoToLogin) {
+        onGoToLogin();
+      } else {
+        onConnectGoogle();
+      }
       return;
     }
-    if (!mapping) {
+    if (!canSyncViaGas && !mapping) {
       onGoToSettings();
       return;
     }
@@ -165,11 +177,12 @@ export function SyncQueueView({
     if (batch.length === 0) return;
     requestConfirm({
       title: `Sync ${batch.length} Count(s)?`,
-      description:
-        'Duplicate ClientRecordIds are checked automatically before appending 21-column rows to Raw_Audit_Log.',
+      description: canSyncViaGas
+        ? 'Verified with your active Employee ID + PIN via Apps Script before appending rows to Control and Zone sheets.'
+        : 'Duplicate ClientRecordIds are checked automatically before appending 21-column rows to Raw_Audit_Log.',
       details: [
-        `File: ${mapping.spreadsheetName}`,
-        `Tab: ${mapping.rawAuditTab}`,
+        `Target: ${mapping?.spreadsheetName || (canSyncViaGas ? 'Apps Script Control Sheet' : '—')}`,
+        `Tab: ${mapping?.rawAuditTab || 'Raw_Audit_Log'}`,
         `Batch: ${batch.length} (max 40 / 100 KB)`,
       ],
       confirmLabel: 'SYNC NOW',
@@ -185,18 +198,22 @@ export function SyncQueueView({
   };
 
   const handleDuplicateResend = () => {
-    if (!hasGoogleAuth) {
-      onConnectGoogle();
+    if (!canSyncNow) {
+      if (isGasConfigured && onGoToLogin) {
+        onGoToLogin();
+      } else {
+        onConnectGoogle();
+      }
       return;
     }
-    if (!lastAccepted || !mapping) return;
+    if (!lastAccepted || (!canSyncViaGas && !mapping)) return;
     requestConfirm({
       title: 'Test Duplicate Protection?',
       description:
         'Re-sends the last accepted ClientRecordId to verify it lands in duplicate without duplicating in Raw_Audit_Log.',
       details: [
         `ClientRecordId: ${lastAccepted.clientRecordId}`,
-        `Tab: ${mapping.rawAuditTab}`,
+        `Tab: ${mapping?.rawAuditTab || 'Raw_Audit_Log'}`,
       ],
       confirmLabel: 'RESEND FOR TEST',
       onConfirm: async () => {
@@ -636,15 +653,25 @@ export function SyncQueueView({
 
         {/* Primary Action Buttons matching Screenshot 4 right */}
         <div className="space-y-2 pt-1">
-          {!hasGoogleAuth ? (
+          {!canSyncNow ? (
             <button
               type="button"
-              onClick={onConnectGoogle}
+              onClick={() => {
+                if (isGasConfigured && onGoToLogin) {
+                  onGoToLogin();
+                } else {
+                  onConnectGoogle();
+                }
+              }}
               disabled={!isOnline}
               className="pda-btn-primary flex min-h-[46px] w-full items-center justify-center gap-2 text-xs uppercase tracking-wide"
             >
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
-              {isOnline ? 'CONNECT GOOGLE TO SYNC' : 'OFFLINE — SYNC UNAVAILABLE'}
+              {!isOnline
+                ? 'OFFLINE — SYNC UNAVAILABLE'
+                : isGasConfigured
+                  ? t('pinOnlySyncBtnLabel')
+                  : 'CONNECT GOOGLE TO SYNC'}
             </button>
           ) : (
             <button

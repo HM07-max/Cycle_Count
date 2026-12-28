@@ -18,6 +18,7 @@ import {
   type DriveSpreadsheetItem,
   type SheetTabMeta,
   type SpreadsheetMapping,
+  type UserRole,
 } from '../types';
 import { useI18n } from '../i18n';
 import {
@@ -35,6 +36,7 @@ import { LanguageToggle } from './pda/LanguageToggle';
 import { PdaHeaderBar, PdaStatusFooter } from './pda/PdaHeaderBar';
 import { PWAInstallButton } from './pda/PWAInstallButton';
 import { QaProvisionWizard } from './pda/QaProvisionWizard';
+import { SharedDataSyncCard } from './pda/SharedDataSyncCard';
 
 interface SettingsDriveViewProps {
   accessToken: string | null;
@@ -44,6 +46,7 @@ interface SettingsDriveViewProps {
   zoneCount: number;
   expectedCount: number;
   verifiedOperator: string | null;
+  verifiedRole?: UserRole | null;
   isOnline: boolean;
   catalogStats: CatalogStats;
   pendingCount: number;
@@ -68,6 +71,7 @@ export function SettingsDriveView({
   zoneCount,
   expectedCount,
   verifiedOperator,
+  verifiedRole = null,
   isOnline,
   catalogStats,
   pendingCount,
@@ -81,6 +85,7 @@ export function SettingsDriveView({
   onBackToCount,
 }: SettingsDriveViewProps) {
   const { t } = useI18n();
+  const [qaRefreshKey, setQaRefreshKey] = useState(0);
   const [driveFiles, setDriveFiles] = useState<DriveSpreadsheetItem[]>([]);
   const [driveSearch, setDriveSearch] = useState('');
   const [loadingDrive, setLoadingDrive] = useState(false);
@@ -297,6 +302,22 @@ export function SettingsDriveView({
         {/* In-App PWA Install Prompt (renders only when installable or on iOS Safari) */}
         <PWAInstallButton />
 
+        {/* Admin-only Shared Data Publish / Pull Card */}
+        <SharedDataSyncCard
+          accessToken={accessToken}
+          mapping={mapping}
+          verifiedOperator={verifiedOperator}
+          verifiedRole={verifiedRole}
+          isOnline={isOnline}
+          catalogStats={catalogStats}
+          onCatalogUpdated={async () => {
+            await onCatalogUpdated();
+            setQaRefreshKey((k) => k + 1);
+          }}
+          onAuthError={onAuthError}
+          requestConfirm={requestConfirm}
+        />
+
         {/* Offline CSV Catalog (Master / On-Hand / Zone) */}
         <CsvCatalogSection
           catalogStats={catalogStats}
@@ -365,6 +386,7 @@ export function SettingsDriveView({
 
         {/* Full QA Folder + 51 Route Files + Control + Batched On-Hand Seeding Wizard */}
         <QaProvisionWizard
+          key={qaRefreshKey}
           accessToken={accessToken}
           isOnline={isOnline}
           driveFiles={driveFiles}
