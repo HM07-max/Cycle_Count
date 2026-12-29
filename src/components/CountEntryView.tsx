@@ -17,6 +17,7 @@ import {
   type CycleCountRow,
   type LocalCountEntry,
   type OnHandCatalogRow,
+  type RawAuditRecord,
   type SpreadsheetMapping,
   type UserRole,
   type ZoneRouteRule,
@@ -98,6 +99,7 @@ interface CountEntryViewProps {
   operators: ConfigOperator[];
   zones: ZoneRouteRule[];
   cycleCountRows: CycleCountRow[];
+  rawAuditRows: RawAuditRecord[];
   expectedKeys: string[];
   catalogStats: CatalogStats;
   localCounts: LocalCountEntry[];
@@ -132,6 +134,7 @@ export function CountEntryView({
   operators,
   zones,
   cycleCountRows,
+  rawAuditRows,
   expectedKeys,
   catalogStats,
   localCounts,
@@ -398,6 +401,11 @@ export function CountEntryView({
         s.add(normalizeKeyPart(c.location));
       }
     }
+    for (const a of rawAuditRows) {
+      if (a.round === activeRound && a.status !== 'REJECTED') {
+        s.add(normalizeKeyPart(a.location));
+      }
+    }
     for (const r of cycleCountRows) {
       const v = r.rounds[activeRound];
       if (v !== null && v !== undefined) {
@@ -405,7 +413,7 @@ export function CountEntryView({
       }
     }
     return s;
-  }, [localCounts, cycleCountRows, activeRound]);
+  }, [localCounts, rawAuditRows, cycleCountRows, activeRound]);
 
   const locationsWithStockSet = useMemo(() => {
     if (hasOnHandCatalog) return dbLocationsWithStock;
@@ -520,12 +528,38 @@ export function CountEntryView({
       map.set(item, ex);
     }
 
+    for (const a of rawAuditRows) {
+      if (
+        normalizeKeyPart(a.location) !== normLoc ||
+        a.status === 'REJECTED'
+      ) {
+        continue;
+      }
+      const item = normalizeKeyPart(a.itemNumber);
+      const masterInfo = dbMasterMap[item];
+      const ex = map.get(item) ?? {
+        itemNumber: item,
+        productName: a.productName || masterInfo?.description || '',
+        imageUrl: masterInfo?.imageUrl || '',
+        warehouse: a.warehouse,
+        inventoryStatus: a.inventoryStatus,
+        counted: false,
+        batches: new Set<string>(),
+        lps: new Set<string>(),
+      };
+      if (a.batchNumber) ex.batches.add(normalizeKeyPart(a.batchNumber));
+      if (a.licensePlate) ex.lps.add(normalizeKeyPart(a.licensePlate));
+      if (a.round === activeRound) ex.counted = true;
+      map.set(item, ex);
+    }
+
     return Array.from(map.values());
   }, [
     dbLocationOnHand,
     dbMasterMap,
     cycleCountRows,
     localCounts,
+    rawAuditRows,
     selectedLocation,
     activeRound,
   ]);
@@ -807,11 +841,43 @@ export function CountEntryView({
       }
     }
 
+    for (const a of rawAuditRows) {
+      if (
+        normalizeKeyPart(a.location) !== normLoc ||
+        normalizeKeyPart(a.itemNumber) !== normItem ||
+        a.status === 'REJECTED'
+      ) {
+        continue;
+      }
+      const bn = normalizeKeyPart(a.batchNumber);
+      const lp = normalizeKeyPart(a.licensePlate);
+      const st = (a.inventoryStatus || '').trim();
+      const rowKey = `${bn}|${lp}|${st.toUpperCase()}`;
+      const existing = map.get(rowKey);
+      if (existing) {
+        if (a.round === activeRound) existing.counted = true;
+        if (!existing.productName && a.productName) existing.productName = a.productName;
+        if (!existing.warehouse && a.warehouse) existing.warehouse = a.warehouse;
+      } else {
+        map.set(rowKey, {
+          rowKey,
+          batchNumber: bn,
+          licensePlate: lp,
+          inventoryStatus: st || 'Available',
+          warehouse: a.warehouse || '',
+          productName: a.productName || '',
+          counted: a.round === activeRound,
+          source: 'sheet',
+        });
+      }
+    }
+
     return Array.from(map.values());
   }, [
     dbLocationOnHand,
     cycleCountRows,
     localCounts,
+    rawAuditRows,
     selectedLocation,
     selectedItem,
     activeRound,
@@ -852,14 +918,41 @@ export function CountEntryView({
     (expectedSet.has(currentCompositeKey) || dbKeyExpected);
 
   const lastSavedQtyForRound = useMemo(() => {
-    const match = localCounts.find(
-      (c) =>
+    let bestQty: number | null = null;
+    let bestTs = '';
+
+    for (const c of localCounts) {
+      if (
         c.compositeKey === currentCompositeKey &&
         c.round === activeRound &&
         c.status !== 'REJECTED'
-    );
-    return match ? match.countedQty : null;
-  }, [localCounts, currentCompositeKey, activeRound]);
+      ) {
+        const ts = c.clientTimestamp || '';
+        if (bestQty === null || ts >= bestTs) {
+          bestQty = c.countedQty;
+          bestTs = ts;
+        }
+      }
+    }
+
+    for (const a of rawAuditRows) {
+      if (a.round !== activeRound || a.status === 'REJECTED') continue;
+      const key = buildCompositeKey(
+        a.location,
+        a.itemNumber,
+        a.batchNumber,
+        a.licensePlate
+      );
+      if (key !== currentCompositeKey) continue;
+      const ts = a.serverTimestamp || a.clientTimestamp || '';
+      if (bestQty === null || ts > bestTs) {
+        bestQty = a.countedQty;
+        bestTs = ts;
+      }
+    }
+
+    return bestQty;
+  }, [localCounts, rawAuditRows, currentCompositeKey, activeRound]);
 
   // --- Strict Authentication (NO arbitrary/random login allowed) ---
   const handleLoginSubmit = async (e: FormEvent) => {

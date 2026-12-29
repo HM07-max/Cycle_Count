@@ -111,6 +111,13 @@ interface GasResponse {
   cleared?: string[];
   errors?: Array<{ fileKey: string; reason: string }>;
   controlCleared?: boolean;
+  auditEpoch?: string;
+  totalRows?: number;
+  nextRow?: number;
+  hasMore?: boolean;
+  reset?: boolean;
+  records?: RawAuditRecord[];
+  serverTime?: string;
 }
 
 async function callGasUsersApi(
@@ -195,6 +202,59 @@ export async function fetchSnapshotViaGas(
     mapping: res.mapping,
     users: res.users,
     indexedFileCount: res.indexedFileCount,
+  };
+}
+
+export interface AuditFeedResult {
+  ok: boolean;
+  error?: string;
+  auditEpoch: string;
+  totalRows: number;
+  nextRow: number;
+  hasMore: boolean;
+  reset: boolean;
+  records: RawAuditRecord[];
+  serverTime: string;
+}
+
+export async function fetchAuditFeedViaGas(params: {
+  gasUrl: string;
+  employeeId: string;
+  pin: string;
+  sinceRow: number;
+  auditEpoch?: string;
+  limit?: number;
+}): Promise<AuditFeedResult> {
+  const res = await callGasUsersApi(params.gasUrl, {
+    action: 'getAuditFeed',
+    employeeId: normalizeKeyPart(params.employeeId),
+    pin: params.pin.trim(),
+    sinceRow: Math.max(1, Math.floor(params.sinceRow || 1)),
+    auditEpoch: (params.auditEpoch ?? '').trim(),
+    limit: params.limit ?? 400,
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error || 'Failed to read shared audit feed.',
+      auditEpoch: '',
+      totalRows: 1,
+      nextRow: Math.max(1, Math.floor(params.sinceRow || 1)),
+      hasMore: false,
+      reset: false,
+      records: [],
+      serverTime: '',
+    };
+  }
+  return {
+    ok: true,
+    auditEpoch: String(res.auditEpoch || 'v1'),
+    totalRows: Number(res.totalRows ?? 1),
+    nextRow: Number(res.nextRow ?? 1),
+    hasMore: Boolean(res.hasMore),
+    reset: Boolean(res.reset),
+    records: Array.isArray(res.records) ? res.records : [],
+    serverTime: String(res.serverTime || ''),
   };
 }
 

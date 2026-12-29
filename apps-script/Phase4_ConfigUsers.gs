@@ -106,6 +106,7 @@ function doGet(e) {
       actions: [
         'login',
         'getSnapshot',
+        'getAuditFeed',
         'getDataManifest',
         'getDataChunk',
         'syncBatch',
@@ -142,6 +143,9 @@ function doPost(e) {
     }
     if (action === 'getSnapshot') {
       return handleGetSnapshot_(body);
+    }
+    if (action === 'getAuditFeed') {
+      return handleGetAuditFeed_(body);
     }
     if (action === 'getDataManifest') {
       return handleGetDataManifest_(body);
@@ -499,6 +503,110 @@ function handleGetSnapshot_(body) {
     },
     users: users,
     indexedFileCount: indexedCount,
+  });
+}
+
+function toIsoStringSafe_(val) {
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return val.toISOString();
+  }
+  return String(val === null || val === undefined ? '' : val).trim();
+}
+
+function handleGetAuditFeed_(body) {
+  var auth = verifyActiveUserCredentials_(body.employeeId, body.pin);
+  if (!auth.ok) {
+    return jsonResponse_({
+      ok: false,
+      error: auth.error,
+      needsBootstrap: Boolean(auth.needsBootstrap),
+    });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var serverEpoch = props.getProperty('CC_AUDIT_EPOCH') || 'v1';
+  var clientEpoch = String(body.auditEpoch || '').trim();
+  var sinceRow = Math.max(1, Math.floor(Number(body.sinceRow) || 1));
+  var limit = Math.min(500, Math.max(1, Math.floor(Number(body.limit) || 400)));
+
+  var controlSs = getControlSpreadsheet_();
+  var rawSheet = controlSs.getSheetByName(RAW_AUDIT_TAB_);
+  var lastRow = rawSheet ? rawSheet.getLastRow() : 1;
+  if (lastRow < 1) lastRow = 1;
+
+  var epochChanged = Boolean(clientEpoch && clientEpoch !== serverEpoch);
+  var shrunk = sinceRow > lastRow;
+  var reset = epochChanged || shrunk;
+  var effectiveSince = reset ? 1 : sinceRow;
+
+  if (!rawSheet || lastRow <= 1 || effectiveSince >= lastRow) {
+    return jsonResponse_({
+      ok: true,
+      auditEpoch: serverEpoch,
+      totalRows: lastRow,
+      nextRow: lastRow,
+      hasMore: false,
+      reset: reset,
+      records: [],
+      serverTime: new Date().toISOString(),
+    });
+  }
+
+  var startRow = Math.max(2, effectiveSince + 1);
+  var endRow = Math.min(lastRow, startRow + limit - 1);
+  var numRows = endRow - startRow + 1;
+  var numCols = RAW_AUDIT_HEADERS_.length;
+  var values = rawSheet.getRange(startRow, 1, numRows, numCols).getValues();
+  var records = [];
+
+  for (var i = 0; i < values.length; i++) {
+    var row = values[i];
+    var id = String(row[0] || '').trim();
+    if (!id) continue;
+
+    var modeRaw = String(row[3] || '').trim().toUpperCase();
+    var statusRaw = String(row[15] || '').trim().toUpperCase();
+    var isNewRaw = row[17];
+    var isNewItem =
+      isNewRaw === true ||
+      String(isNewRaw || '').trim().toUpperCase() === 'TRUE' ||
+      String(isNewRaw || '').trim() === '1';
+    var qtyNum = Number(row[11]);
+
+    records.push({
+      clientRecordId: id,
+      routeKey: String(row[1] || '').trim(),
+      round: String(row[2] || '').trim().toUpperCase() || 'R0',
+      mode: modeRaw === 'REPLACE' ? 'REPLACE' : 'ADD',
+      userCode: normalizeId_(row[4]),
+      deviceId: String(row[5] || '').trim(),
+      location: normalizeKeyPart_(row[6]),
+      scannedBarcode: String(row[7] || '').trim(),
+      itemNumber: normalizeKeyPart_(row[8]),
+      batchNumber: normalizeKeyPart_(row[9]),
+      licensePlate: normalizeKeyPart_(row[10]),
+      countedQty: isFinite(qtyNum) ? qtyNum : 0,
+      notes: String(row[12] || ''),
+      clientTimestamp: toIsoStringSafe_(row[13]),
+      serverTimestamp: toIsoStringSafe_(row[14]),
+      status: statusRaw === 'REJECTED' ? 'REJECTED' : 'ACCEPTED',
+      reason: String(row[16] || ''),
+      isNewItem: isNewItem,
+      productName: String(row[18] || ''),
+      warehouse: String(row[19] || ''),
+      inventoryStatus: String(row[20] || ''),
+    });
+  }
+
+  return jsonResponse_({
+    ok: true,
+    auditEpoch: serverEpoch,
+    totalRows: lastRow,
+    nextRow: endRow,
+    hasMore: endRow < lastRow,
+    reset: reset,
+    records: records,
+    serverTime: new Date().toISOString(),
   });
 }
 
@@ -1204,6 +1312,10 @@ function handleClearDistributedData_(body) {
   if (startIndex === 0 && includeControl) {
     try {
       clearSpreadsheetData_(controlSs, mode);
+      PropertiesService.getScriptProperties().setProperty(
+        'CC_AUDIT_EPOCH',
+        'e_' + Date.now()
+      );
       controlCleared = true;
     } catch (ctrlErr) {
       errors.push({

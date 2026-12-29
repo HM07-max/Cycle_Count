@@ -44,10 +44,13 @@ import {
   createIsolatedTestSpreadsheet,
   cycleCountRowsToSheetValues,
   overwriteSheetValues,
+  parseRawAuditRows,
+  readSheetValues,
 } from './lib/googleApi';
 import {
   clearLocalCounts,
   deleteLocalCount,
+  deleteNonPendingLocalCounts,
   findZoneRuleInDb,
   getAllLocalCounts,
   getBootstrapSnapshot,
@@ -74,6 +77,7 @@ import {
 import {
   bootstrapAdminViaGas,
   bootstrapFirstAdminDirect,
+  fetchAuditFeedViaGas,
   fetchSnapshotViaGas,
   isValidGasExecUrl,
   readGasUsersUrl,
@@ -114,6 +118,74 @@ const UsersView = lazy(() =>
 
 const BACKOFF_DELAYS_MS = [5_000, 15_000, 45_000] as const;
 const RECONNECT_DEBOUNCE_MS = 1_500;
+const AUDIT_CURSOR_KEY = 'cc_audit_cursor_v1';
+const LIVE_AUDIT_POLL_MS = 8_000;
+
+interface StoredAuditCursor {
+  spreadsheetId: string;
+  lastRow: number;
+  epoch: string;
+}
+
+function readAuditCursor(): StoredAuditCursor | null {
+  try {
+    const raw = window.localStorage.getItem(AUDIT_CURSOR_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredAuditCursor>;
+    if (typeof parsed.lastRow !== 'number' || !Number.isFinite(parsed.lastRow)) {
+      return null;
+    }
+    return {
+      spreadsheetId: String(parsed.spreadsheetId || ''),
+      lastRow: Math.max(1, Math.floor(parsed.lastRow)),
+      epoch: String(parsed.epoch || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeAuditCursor(cursor: StoredAuditCursor | null): void {
+  try {
+    if (!cursor) {
+      window.localStorage.removeItem(AUDIT_CURSOR_KEY);
+    } else {
+      window.localStorage.setItem(AUDIT_CURSOR_KEY, JSON.stringify(cursor));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function mergeAuditRowsIdempotent(
+  existing: RawAuditRecord[],
+  incoming: RawAuditRecord[]
+): { merged: RawAuditRecord[]; changed: boolean } {
+  if (incoming.length === 0) return { merged: existing, changed: false };
+  const map = new Map<string, RawAuditRecord>();
+  for (const r of existing) {
+    if (r.clientRecordId) map.set(r.clientRecordId, r);
+  }
+  let changed = false;
+  for (const r of incoming) {
+    if (!r.clientRecordId) continue;
+    const prev = map.get(r.clientRecordId);
+    if (!prev) {
+      map.set(r.clientRecordId, r);
+      changed = true;
+    } else if (
+      prev.status !== r.status ||
+      prev.countedQty !== r.countedQty ||
+      prev.serverTimestamp !== r.serverTimestamp
+    ) {
+      map.set(r.clientRecordId, r);
+      changed = true;
+    }
+  }
+  return changed
+    ? { merged: Array.from(map.values()), changed: true }
+    : { merged: existing, changed: false };
+}
 
 function readAndStoreGasUrlFromQuery(): string {
   if (typeof window === 'undefined') return '';
@@ -201,9 +273,13 @@ export default function App() {
   const authExpiredPauseRef = useRef(false);
   const sharedPullInFlightRef = useRef(false);
   const checkedDriveManifestKeyRef = useRef('');
+  const auditPullInFlightRef = useRef(false);
+  const auditBackoffUntilRef = useRef(0);
+  const auditFailCountRef = useRef(0);
   const handleSyncPendingBatchRef = useRef<
     ((entries: LocalCountEntry[], opts?: { silent?: boolean }) => Promise<SyncBatchResult | null>) | null
   >(null);
+  const pullSharedAuditFeedRef = useRef<(() => Promise<void>) | null>(null);
 
   // Latest-state refs so debounced timers never read stale closures.
   // verifiedPinRef stays strictly in React memory (never persisted anywhere).
@@ -431,6 +507,212 @@ export default function App() {
       spreadsheetId: mapping.spreadsheetId,
     });
   }, [isOnline, mapping, runAutoPullIfNewer, token]);
+
+  const pullSharedAuditFeed = useCallback(async () => {
+    if (auditPullInFlightRef.current || !isOnlineRef.current) return;
+    if (Date.now() < auditBackoffUntilRef.current) return;
+
+    const activeGas = gasUrlRef.current;
+    const empId = verifiedOperatorRef.current;
+    const pin = verifiedPinRef.current;
+    const canUseGas = Boolean(isValidGasExecUrl(activeGas) && empId && pin);
+    const canUseToken = Boolean(
+      tokenRef.current && mappingRef.current && !authExpiredPauseRef.current
+    );
+    if (!canUseGas && !canUseToken) return;
+
+    auditPullInFlightRef.current = true;
+    try {
+      const currentSheetId = mappingRef.current?.spreadsheetId || '';
+
+      if (canUseGas) {
+        const stored = readAuditCursor();
+        const sameSheet =
+          stored &&
+          (!currentSheetId || !stored.spreadsheetId || stored.spreadsheetId === currentSheetId);
+        // If local rawAuditRows is empty (e.g. fresh device), always start from row 1.
+        let sinceRow =
+          sameSheet && rawAuditRowsRef.current.length > 0 ? stored.lastRow : 1;
+        let epoch = sameSheet ? stored.epoch : '';
+        let didReset = false;
+        const fetchedAll: RawAuditRecord[] = [];
+        let pages = 0;
+
+        while (pages < 10) {
+          const res = await fetchAuditFeedViaGas({
+            gasUrl: activeGas,
+            employeeId: empId!,
+            pin,
+            sinceRow,
+            auditEpoch: epoch,
+            limit: 400,
+          });
+          if (!res.ok) {
+            throw new Error(res.error || 'Audit feed request failed.');
+          }
+          if (res.reset && pages === 0) {
+            didReset = true;
+          }
+          epoch = res.auditEpoch;
+          sinceRow = res.nextRow;
+          if (res.records.length > 0) {
+            fetchedAll.push(...res.records);
+          }
+          pages += 1;
+          if (!res.hasMore) break;
+        }
+
+        auditFailCountRef.current = 0;
+        auditBackoffUntilRef.current = 0;
+
+        writeAuditCursor({
+          spreadsheetId: currentSheetId,
+          lastRow: sinceRow,
+          epoch,
+        });
+
+        if (didReset) {
+          await deleteNonPendingLocalCounts();
+          const remainingLocal = await getAllLocalCounts();
+          setLocalCounts(remainingLocal);
+          localCountsRef.current = remainingLocal;
+
+          const clearedCcRows = cycleCountRowsRef.current.map((row) => ({
+            ...row,
+            rounds: {},
+            finalCounted: null,
+            varianceQty: null,
+            varianceType: 'Uncounted' as const,
+            countStatus: 'Uncounted',
+            lastRound: '',
+            lastUser: '',
+            lastDateTime: '',
+          }));
+          setCycleCountRows(clearedCcRows);
+          cycleCountRowsRef.current = clearedCcRows;
+          setRawAuditRows(fetchedAll);
+          rawAuditRowsRef.current = fetchedAll;
+          if (mappingRef.current) {
+            await saveBootstrapSnapshot({
+              key: 'current',
+              mapping: mappingRef.current,
+              operators: operatorsRef.current,
+              zones: zonesRef.current,
+              expectedKeys: expectedKeysRef.current,
+              cycleCountRows: clearedCcRows,
+              rawAuditRows: fetchedAll,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          return;
+        }
+
+        if (fetchedAll.length > 0) {
+          const { merged, changed } = mergeAuditRowsIdempotent(
+            rawAuditRowsRef.current,
+            fetchedAll
+          );
+          if (changed) {
+            setRawAuditRows(merged);
+            rawAuditRowsRef.current = merged;
+            if (mappingRef.current) {
+              await saveBootstrapSnapshot({
+                key: 'current',
+                mapping: mappingRef.current,
+                operators: operatorsRef.current,
+                zones: zonesRef.current,
+                expectedKeys: expectedKeysRef.current,
+                cycleCountRows: cycleCountRowsRef.current,
+                rawAuditRows: merged,
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          }
+        }
+        return;
+      }
+
+      // Fallback: Google OAuth direct read of Raw_Audit_Log when no GAS PIN session is active
+      if (canUseToken && mappingRef.current) {
+        const activeMapping = mappingRef.current;
+        const values = await readSheetValues(
+          tokenRef.current!,
+          activeMapping.spreadsheetId,
+          activeMapping.rawAuditTab,
+          'A:U'
+        );
+        const serverRows = parseRawAuditRows(values);
+        auditFailCountRef.current = 0;
+        auditBackoffUntilRef.current = 0;
+
+        if (serverRows.length === 0 && rawAuditRowsRef.current.length > 0) {
+          await deleteNonPendingLocalCounts();
+          const remainingLocal = await getAllLocalCounts();
+          setLocalCounts(remainingLocal);
+          localCountsRef.current = remainingLocal;
+          setRawAuditRows([]);
+          rawAuditRowsRef.current = [];
+          await saveBootstrapSnapshot({
+            key: 'current',
+            mapping: activeMapping,
+            operators: operatorsRef.current,
+            zones: zonesRef.current,
+            expectedKeys: expectedKeysRef.current,
+            cycleCountRows: cycleCountRowsRef.current,
+            rawAuditRows: [],
+            updatedAt: new Date().toISOString(),
+          });
+          return;
+        }
+
+        const { merged, changed } = mergeAuditRowsIdempotent(
+          rawAuditRowsRef.current,
+          serverRows
+        );
+        if (changed) {
+          setRawAuditRows(merged);
+          rawAuditRowsRef.current = merged;
+          await saveBootstrapSnapshot({
+            key: 'current',
+            mapping: activeMapping,
+            operators: operatorsRef.current,
+            zones: zonesRef.current,
+            expectedKeys: expectedKeysRef.current,
+            cycleCountRows: cycleCountRowsRef.current,
+            rawAuditRows: merged,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    } catch (err) {
+      if (!handleAuthError(err)) {
+        auditFailCountRef.current += 1;
+        const delay = Math.min(60_000, 10_000 * auditFailCountRef.current);
+        auditBackoffUntilRef.current = Date.now() + delay;
+      }
+    } finally {
+      auditPullInFlightRef.current = false;
+    }
+  }, [handleAuthError]);
+
+  useEffect(() => {
+    pullSharedAuditFeedRef.current = pullSharedAuditFeed;
+  }, [pullSharedAuditFeed]);
+
+  // Continuous live synchronization across all devices while signed in & visible
+  useEffect(() => {
+    if (!isOnline) return;
+    if (!verifiedOperator && !token) return;
+    if (document.visibilityState === 'visible') {
+      void pullSharedAuditFeed();
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && isOnlineRef.current) {
+        void pullSharedAuditFeed();
+      }
+    }, LIVE_AUDIT_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [isOnline, pullSharedAuditFeed, token, verifiedOperator]);
 
   // Hydrate offline IndexedDB data
   useEffect(() => {
@@ -665,6 +947,8 @@ export default function App() {
             employeeId,
             pin: cleanPin,
           });
+          // Pull latest shared counted records from all other devices immediately
+          await pullSharedAuditFeedRef.current?.();
         })();
       }
 
@@ -871,6 +1155,7 @@ export default function App() {
     await clearLocalCounts();
     setLocalCounts([]);
     setLastSyncResult(null);
+    writeAuditCursor(null);
     showNotice('success', 'Local IndexedDB queue cleared.');
   };
 
@@ -1072,6 +1357,8 @@ export default function App() {
             );
           }
         }
+        // Pull latest server state right after sync so this device matches every other device
+        void pullSharedAuditFeedRef.current?.();
         return result;
       } catch (err) {
         if (!handleAuthError(err)) {
@@ -1184,16 +1471,25 @@ export default function App() {
   useEffect(() => {
     const onOnlineTrigger = () => {
       scheduleAutoSync('reconnect');
+      void pullSharedAuditFeedRef.current?.();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
         scheduleAutoSync('reconnect');
+        void pullSharedAuditFeedRef.current?.();
+      }
+    };
+    const onFocus = () => {
+      if (navigator.onLine) {
+        void pullSharedAuditFeedRef.current?.();
       }
     };
     window.addEventListener('online', onOnlineTrigger);
+    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('online', onOnlineTrigger);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [scheduleAutoSync]);
@@ -1494,6 +1790,7 @@ export default function App() {
               operators={operators}
               zones={zones}
               cycleCountRows={cycleCountRows}
+              rawAuditRows={rawAuditRows}
               expectedKeys={expectedKeys}
               catalogStats={catalogStats}
               localCounts={localCounts}

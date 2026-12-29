@@ -152,6 +152,26 @@ export async function clearLocalCounts(): Promise<void> {
   return clearStore(db, STORE_COUNTS);
 }
 
+export async function deleteNonPendingLocalCounts(): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_COUNTS, 'readwrite');
+    const store = tx.objectStore(STORE_COUNTS);
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      const entry = cursor.value as LocalCountEntry;
+      if (entry.status !== 'PENDING') {
+        cursor.delete();
+      }
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export async function getBootstrapSnapshot(): Promise<BootstrapSnapshot | null> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
