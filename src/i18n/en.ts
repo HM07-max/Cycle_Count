@@ -283,6 +283,11 @@ export const en = {
   wipeSuccessNotice: 'Done! Cleared {cleared}/{total} route sheets cleanly.',
   wipeDoneWithErrors: 'Finished: {cleared}/{total} cleared, {errors} sheet error(s).',
   wipeFailedGeneric: 'Failed to clear distributed data. Verify Apps Script is updated to latest version.',
+  locationLockedTitle: 'Location Already Counted',
+  locationLockedUserDesc:
+    '{location} was already counted in {round} and cannot be reopened or edited. Any edits are handled in the Recheck round.',
+  okClose: 'OK — Close',
+  allLocationsCountedMsg: 'All locations in this selection have been counted for this round.',
 } as const;
 
 export type TranslationKey = keyof typeof en;

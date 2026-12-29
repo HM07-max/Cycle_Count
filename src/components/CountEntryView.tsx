@@ -52,7 +52,7 @@ import { BatchLpScreen } from './pda/BatchLpScreen';
 import { CountKeypadPanel } from './pda/CountKeypadPanel';
 import { LocationItemsScreen } from './pda/LocationItemsScreen';
 import { LoginScreen } from './pda/LoginScreen';
-import { UnexpectedKeyDialog } from './pda/PdaDialogs';
+import { AlreadyCountedDialog, UnexpectedKeyDialog } from './pda/PdaDialogs';
 import { PdaHeaderBar, PdaStatusFooter } from './pda/PdaHeaderBar';
 import {
   SelectAisleScreen,
@@ -253,6 +253,28 @@ export function CountEntryView({
 
   const expectedSet = useMemo(() => new Set(expectedKeys), [expectedKeys]);
   const activeUser = verifiedOperator || normalizeKeyPart(empInput) || 'OP';
+  const isAdmin = verifiedRole === 'ADMIN';
+
+  const countedLocationsSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const c of localCounts) {
+      if (c.round === activeRound && c.status !== 'REJECTED') {
+        s.add(normalizeKeyPart(c.location));
+      }
+    }
+    for (const a of rawAuditRows) {
+      if (a.round === activeRound && a.status !== 'REJECTED') {
+        s.add(normalizeKeyPart(a.location));
+      }
+    }
+    for (const r of cycleCountRows) {
+      const v = r.rounds[activeRound];
+      if (v !== null && v !== undefined) {
+        s.add(normalizeKeyPart(r.location));
+      }
+    }
+    return s;
+  }, [localCounts, rawAuditRows, cycleCountRows, activeRound]);
 
   const triggerSavedToast = (msg: string) => {
     setSavedToast(msg);
@@ -332,7 +354,8 @@ export function CountEntryView({
           selectedZone,
           selectedAisle,
           locationSearch,
-          locationLimit
+          locationLimit,
+          isAdmin ? undefined : countedLocationsSet
         );
         if (cancelled) return;
         setDbLocationRows(rows);
@@ -363,6 +386,8 @@ export function CountEntryView({
     selectedAisle,
     locationSearch,
     locationLimit,
+    isAdmin,
+    countedLocationsSet,
   ]);
 
   // Query IndexedDB On-Hand rows + Zone rule for selectedLocation
@@ -394,27 +419,6 @@ export function CountEntryView({
     };
   }, [selectedLocation, hasZoneCatalog, hasOnHandCatalog]);
 
-  const countedLocationsSet = useMemo(() => {
-    const s = new Set<string>();
-    for (const c of localCounts) {
-      if (c.round === activeRound && c.status !== 'REJECTED') {
-        s.add(normalizeKeyPart(c.location));
-      }
-    }
-    for (const a of rawAuditRows) {
-      if (a.round === activeRound && a.status !== 'REJECTED') {
-        s.add(normalizeKeyPart(a.location));
-      }
-    }
-    for (const r of cycleCountRows) {
-      const v = r.rounds[activeRound];
-      if (v !== null && v !== undefined) {
-        s.add(normalizeKeyPart(r.location));
-      }
-    }
-    return s;
-  }, [localCounts, rawAuditRows, cycleCountRows, activeRound]);
-
   const locationsWithStockSet = useMemo(() => {
     if (hasOnHandCatalog) return dbLocationsWithStock;
     const s = new Set<string>();
@@ -438,6 +442,9 @@ export function CountEntryView({
     });
     const q = locationSearch.trim().toLowerCase();
     const matched = filtered.filter((z) => {
+      if (!isAdmin && countedLocationsSet.has(normalizeKeyPart(z.location))) {
+        return false;
+      }
       if (!q) return true;
       return (
         z.location.toLowerCase().includes(q) ||
@@ -456,6 +463,8 @@ export function CountEntryView({
     selectedAisle,
     locationSearch,
     locationLimit,
+    isAdmin,
+    countedLocationsSet,
   ]);
 
   // Distinct items at selectedLocation UNFILTERED (BUG-02: Empty Location ignores search)
@@ -1128,10 +1137,12 @@ export function CountEntryView({
   const handleLocationTap = (loc: string) => {
     const normLoc = normalizeKeyPart(loc);
     if (countedLocationsSet.has(normLoc)) {
+      setLocationSearch('');
       setAlreadyCountedLoc(normLoc);
       return;
     }
     setSelectedLocation(normLoc);
+    setLocationSearch('');
     setMode('ADD');
     setItemSearch('');
     setScreen('items');
@@ -1274,6 +1285,7 @@ export function CountEntryView({
       setCountedQty('0');
       setNotes('');
       setIsNewItem(false);
+      setItemSearch('');
       setScreen('items');
     }
   };
@@ -1705,13 +1717,10 @@ export function CountEntryView({
           filteredZones={filteredZones}
           onSelectZone={handleSelectZone}
           onLocationTap={handleLocationTap}
-          onDirectCount={(direct) => {
-            setSelectedLocation(direct);
-            setScreen('items');
-          }}
+          onDirectCount={(direct) => handleLocationTap(direct)}
           onScanLocation={() => setScanTarget('location_search')}
           onGoToSettings={onGoToSettings}
-          isAdmin={verifiedRole === 'ADMIN'}
+          isAdmin={isAdmin}
           onGoToQueue={onGoToQueue}
           onBack={() => setScreen('login')}
           toastBanner={toastBanner}
@@ -1747,7 +1756,7 @@ export function CountEntryView({
           selectedZone={selectedZone}
           selectedAisle={selectedAisle}
           activeUser={activeUser}
-          activeRound={activeRound}
+          isAdmin={isAdmin}
           isOnline={isOnline}
           locationSearch={locationSearch}
           onLocationSearchChange={setLocationSearch}
@@ -1757,14 +1766,6 @@ export function CountEntryView({
           locationsWithStockSet={locationsWithStockSet}
           alreadyCountedLoc={alreadyCountedLoc}
           onLocationTap={handleLocationTap}
-          onConfirmReplaceLocation={(loc) => {
-            setAlreadyCountedLoc(null);
-            setSelectedLocation(loc);
-            setMode('REPLACE');
-            setItemSearch('');
-            setScreen('items');
-          }}
-          onCancelAlreadyCounted={() => setAlreadyCountedLoc(null)}
           onLoadMore={() => setLocationLimit((prev) => prev + 120)}
           onScanLocation={() => setScanTarget('location_search')}
           onBack={() =>
@@ -1831,11 +1832,13 @@ export function CountEntryView({
           }}
           onFinishLocation={() => {
             onLocationComplete();
+            setLocationSearch('');
             setScreen(hasZoneCatalog || zones.length > 0 ? 'location' : 'zone');
           }}
           onScanItem={() => setScanTarget('item_scan')}
           onBack={() => {
             onLocationComplete();
+            setLocationSearch('');
             setScreen(hasZoneCatalog || zones.length > 0 ? 'location' : 'zone');
           }}
           toastBanner={toastBanner}
@@ -2008,6 +2011,23 @@ export function CountEntryView({
   return (
     <>
       {renderScreen()}
+      <AlreadyCountedDialog
+        location={alreadyCountedLoc}
+        activeRound={activeRound}
+        isAdmin={isAdmin}
+        onReplace={(loc) => {
+          if (!isAdmin) {
+            setAlreadyCountedLoc(null);
+            return;
+          }
+          setAlreadyCountedLoc(null);
+          setSelectedLocation(loc);
+          setMode('REPLACE');
+          setItemSearch('');
+          setScreen('items');
+        }}
+        onCancel={() => setAlreadyCountedLoc(null)}
+      />
       {scanTarget !== null && (
         <Suspense fallback={null}>
           <BarcodeScannerModal

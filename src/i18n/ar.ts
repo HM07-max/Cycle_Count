@@ -285,4 +285,9 @@ export const ar: Record<TranslationKey, string> = {
   wipeSuccessNotice: 'تم بنجاح! مسح {cleared}/{total} شيت توزيع.',
   wipeDoneWithErrors: 'انتهى: تم مسح {cleared}/{total}، وحدث {errors} خطأ.',
   wipeFailedGeneric: 'فشل مسح البيانات الموزّعة. تأكد من تحديث ونشر آخر نسخة من Apps Script.',
+  locationLockedTitle: 'الموقع تم جرده بالفعل',
+  locationLockedUserDesc:
+    'تم جرد الموقع {location} بالفعل في الجولة {round} ولا يمكن فتحه أو تعديله. أي تعديل يتم في جولة إعادة الجرد (Recheck).',
+  okClose: 'حسناً — إغلاق',
+  allLocationsCountedMsg: 'تم جرد جميع المواقع في هذا القسم لهذه الجولة.',
 };

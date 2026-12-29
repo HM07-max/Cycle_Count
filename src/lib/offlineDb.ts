@@ -437,7 +437,8 @@ export async function queryZoneLocationsPage(
   zone: string,
   aisle: string,
   searchQuery = '',
-  limit = 120
+  limit = 120,
+  excludeLocations?: Set<string>
 ): Promise<{ rows: ZoneRouteRule[]; total: number }> {
   const db = await openDb();
   const q = searchQuery.trim().toUpperCase();
@@ -459,6 +460,10 @@ export async function queryZoneLocationsPage(
         return;
       }
       const row = cursor.value as ZoneRouteRule;
+      if (excludeLocations && excludeLocations.has(row.location)) {
+        cursor.continue();
+        return;
+      }
       if (
         !q ||
         row.location.includes(q) ||

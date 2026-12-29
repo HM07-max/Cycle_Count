@@ -1,10 +1,12 @@
-import { AlertTriangle, Ban } from 'lucide-react';
+import { AlertTriangle, Ban, Lock } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import type { LocalCountEntry } from '../../types';
 import type { EmptyLocationStats, ZeroItemConfirmPayload } from './types';
 
 interface AlreadyCountedDialogProps {
   location: string | null;
   activeRound: string;
+  isAdmin?: boolean;
   onReplace: (location: string) => void;
   onCancel: () => void;
 }
@@ -12,9 +14,11 @@ interface AlreadyCountedDialogProps {
 export function AlreadyCountedDialog({
   location,
   activeRound,
+  isAdmin = false,
   onReplace,
   onCancel,
 }: AlreadyCountedDialogProps) {
+  const { t } = useI18n();
   if (!location) return null;
   return (
     <div
@@ -23,33 +27,59 @@ export function AlreadyCountedDialog({
       aria-modal="true"
     >
       <div className="w-full max-w-[320px] rounded-xl border border-[#d5dde7] bg-white p-6 text-center shadow-2xl">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 text-[#d97706]">
-          <AlertTriangle className="h-7 w-7" aria-hidden="true" />
+        <div
+          className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full ${
+            isAdmin ? 'bg-amber-100 text-[#d97706]' : 'bg-emerald-100 text-[#15803d]'
+          }`}
+        >
+          {isAdmin ? (
+            <AlertTriangle className="h-7 w-7" aria-hidden="true" />
+          ) : (
+            <Lock className="h-6 w-6" aria-hidden="true" />
+          )}
         </div>
         <h2 className="mt-3 text-base font-bold text-[#0f172a]">
-          Location Already Counted
+          {t('locationLockedTitle')}
         </h2>
         <p className="mt-1.5 text-xs leading-relaxed text-[#475569]">
-          <span className="font-mono font-bold text-[#0f172a]" dir="ltr">
-            {location}
-          </span>{' '}
-          was already counted in {activeRound}. Edit and replace the old quantity?
+          {isAdmin ? (
+            <>
+              <span className="font-mono font-bold text-[#0f172a]" dir="ltr">
+                {location}
+              </span>{' '}
+              was already counted in {activeRound}. Edit and replace the old quantity?
+            </>
+          ) : (
+            t('locationLockedUserDesc', { location, round: activeRound })
+          )}
         </p>
         <div className="mt-5 space-y-2.5">
-          <button
-            type="button"
-            onClick={() => onReplace(location)}
-            className="pda-btn-primary min-h-[44px] w-full text-xs uppercase tracking-wide"
-          >
-            YES - REPLACE
-          </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            className="min-h-[42px] w-full rounded-md bg-[#94a3b8] text-xs font-bold uppercase tracking-wide text-white hover:bg-[#64748b]"
-          >
-            NO - CANCEL
-          </button>
+          {isAdmin ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onReplace(location)}
+                className="pda-btn-primary min-h-[44px] w-full text-xs uppercase tracking-wide"
+              >
+                YES - REPLACE
+              </button>
+              <button
+                type="button"
+                onClick={onCancel}
+                className="min-h-[42px] w-full rounded-md bg-[#94a3b8] text-xs font-bold uppercase tracking-wide text-white hover:bg-[#64748b]"
+              >
+                NO - CANCEL
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="pda-btn-primary min-h-[44px] w-full text-xs tracking-wide"
+            >
+              {t('okClose')}
+            </button>
+          )}
         </div>
       </div>
     </div>

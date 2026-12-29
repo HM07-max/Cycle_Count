@@ -85,8 +85,23 @@ export function LocationItemsScreen({
   const { t } = useI18n();
   const isVirtualized = items.length > VIRTUAL_THRESHOLD;
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const itemInputRef = useRef<HTMLInputElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [containerHeight, setContainerHeight] = useState(VIRTUAL_VIEWPORT_HEIGHT);
+
+  // Auto-focus top item/barcode input for instant hardware scanner entry
+  useEffect(() => {
+    if (confirmZeroItem || confirmEmptyLocation) return;
+    const focusNow = () => {
+      itemInputRef.current?.focus();
+    };
+    const raf = window.requestAnimationFrame(focusNow);
+    const timer = window.setTimeout(focusNow, 100);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [selectedLocation, confirmZeroItem, confirmEmptyLocation]);
 
   // Reset scroll position when location or search changes
   useEffect(() => {
@@ -209,6 +224,7 @@ export function LocationItemsScreen({
             <div className="relative flex flex-1 items-center">
               <Search className="pointer-events-none absolute left-2.5 h-4 w-4 text-[#64748b]" />
               <input
+                ref={itemInputRef}
                 type="text"
                 value={itemSearch}
                 onChange={(e) => onItemSearchChange(e.target.value)}
@@ -219,8 +235,10 @@ export function LocationItemsScreen({
                   }
                 }}
                 placeholder={t('scanItemPlaceholder')}
+                enterKeyHint="search"
                 dir="ltr"
-                className="min-h-[40px] w-full rounded-md border border-[#cbd5e1] bg-white pl-8 pr-2 font-mono text-xs text-[#0f172a] focus:border-[#1f68d8] focus:outline-none"
+                autoFocus
+                className="min-w-0 flex-1 rounded-md border border-[#cbd5e1] bg-white pl-8 pr-2 font-mono text-xs text-[#0f172a] focus:border-[#1f68d8] focus:outline-none min-h-[40px]"
               />
             </div>
             <button

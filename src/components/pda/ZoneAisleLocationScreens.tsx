@@ -8,12 +8,11 @@ import {
   ScanBarcode,
   Search,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { SpreadsheetMapping, ZoneRouteRule } from '../../types';
 import { formatNumber, normalizeKeyPart } from '../../lib/crypto';
 import { AisleRackIcon, MiniRackIcon, ZoneIconByName } from '../WarehouseIcons';
-import { AlreadyCountedDialog } from './PdaDialogs';
 import { PdaHeaderBar, PdaStatusFooter } from './PdaHeaderBar';
 import type { AisleSummaryCard, ZoneSummaryCard } from './types';
 
@@ -329,7 +328,7 @@ interface SelectLocationScreenProps {
   selectedZone: string;
   selectedAisle: string;
   activeUser: string;
-  activeRound: string;
+  isAdmin: boolean;
   isOnline: boolean;
   locationSearch: string;
   onLocationSearchChange: (val: string) => void;
@@ -339,8 +338,6 @@ interface SelectLocationScreenProps {
   locationsWithStockSet: Set<string>;
   alreadyCountedLoc: string | null;
   onLocationTap: (loc: string) => void;
-  onConfirmReplaceLocation: (loc: string) => void;
-  onCancelAlreadyCounted: () => void;
   onLoadMore: () => void;
   onScanLocation: () => void;
   onBack: () => void;
@@ -351,7 +348,7 @@ export function SelectLocationScreen({
   selectedZone,
   selectedAisle,
   activeUser,
-  activeRound,
+  isAdmin,
   isOnline,
   locationSearch,
   onLocationSearchChange,
@@ -361,14 +358,28 @@ export function SelectLocationScreen({
   locationsWithStockSet,
   alreadyCountedLoc,
   onLocationTap,
-  onConfirmReplaceLocation,
-  onCancelAlreadyCounted,
   onLoadMore,
   onScanLocation,
   onBack,
   toastBanner,
 }: SelectLocationScreenProps) {
   const { t } = useI18n();
+  const locationInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Auto-focus top search/scan input when entering screen or after dismissing lock dialog
+  useEffect(() => {
+    if (alreadyCountedLoc) return;
+    const focusNow = () => {
+      locationInputRef.current?.focus();
+    };
+    const raf = window.requestAnimationFrame(focusNow);
+    const timer = window.setTimeout(focusNow, 100);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [selectedZone, selectedAisle, alreadyCountedLoc]);
+
   return (
     <div className="flex flex-1 flex-col bg-[#eef2f6]">
       <PdaHeaderBar
@@ -385,16 +396,31 @@ export function SelectLocationScreen({
         <div className="pda-card flex items-center gap-2 px-3 py-2">
           <Search className="h-4 w-4 shrink-0 text-[#64748b]" aria-hidden="true" />
           <input
+            ref={locationInputRef}
             type="text"
             value={locationSearch}
             onChange={(e) => onLocationSearchChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && locationSearch.trim()) {
-                onLocationTap(locationSearch.trim());
+                e.preventDefault();
+                const raw = locationSearch.trim();
+                const norm = normalizeKeyPart(raw);
+                const exact = locationRows.find(
+                  (r) => normalizeKeyPart(r.location) === norm
+                );
+                if (exact) {
+                  onLocationTap(exact.location);
+                } else if (locationRows.length === 1 && !countedLocationsSet.has(norm)) {
+                  onLocationTap(locationRows[0].location);
+                } else {
+                  onLocationTap(raw);
+                }
               }
             }}
             placeholder={t('searchLocationPlaceholder')}
+            enterKeyHint="search"
             dir="ltr"
+            autoFocus
             className="min-w-0 flex-1 bg-transparent font-mono text-sm text-[#0f172a] placeholder:font-sans placeholder:text-[#94a3b8] focus:outline-none"
           />
           <button
@@ -417,6 +443,14 @@ export function SelectLocationScreen({
         </div>
 
         <div className="space-y-2">
+          {!isAdmin && locationRows.length === 0 && !locationSearch.trim() && (
+            <div className="pda-card flex flex-col items-center p-6 text-center">
+              <Lock className="h-8 w-8 text-[#16a34a]" aria-hidden="true" />
+              <p className="mt-2 text-xs font-bold text-[#0f172a]">
+                {t('allLocationsCountedMsg')}
+              </p>
+            </div>
+          )}
           {locationRows.map((loc) => {
             const normLoc = normalizeKeyPart(loc.location);
             const isCounted = countedLocationsSet.has(normLoc);
@@ -497,13 +531,6 @@ export function SelectLocationScreen({
       <PdaStatusFooter
         leftText={`${selectedZone} > ${selectedAisle === 'FLOOR' ? 'Floor' : `Aisle ${selectedAisle}`} • ${locationRows.length}/${totalLocationCount}`}
         isOnline={isOnline}
-      />
-
-      <AlreadyCountedDialog
-        location={alreadyCountedLoc}
-        activeRound={activeRound}
-        onReplace={onConfirmReplaceLocation}
-        onCancel={onCancelAlreadyCounted}
       />
     </div>
   );
