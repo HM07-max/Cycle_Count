@@ -20,12 +20,26 @@ const GAS_USERS_URL_KEY = 'cc_gas_users_url_v1';
 const GAS_MAX_BATCH_SIZE = 40;
 const GAS_MAX_BATCH_BYTES = 100_000;
 
+// Built-in default Apps Script Web App URL (public endpoint, NOT a secret).
+// All actions still enforce server-side Employee ID + salted SHA-256 PIN verification.
+export const DEFAULT_GAS_EXEC_URL =
+  'https://script.google.com/macros/s/AKfycbxTn5u-Qs4TJmKeuAI-FmSqoEone1mV0iIZO5PUgQaw4yNSdv4eg9gFBJlTZDwOrsJpmw/exec';
+
+export function getEnvGasExecUrl(): string {
+  const raw = String(import.meta.env.VITE_GAS_EXEC_URL ?? '').trim();
+  return isValidGasExecUrl(raw) ? raw : '';
+}
+
 export function readGasUsersUrl(): string {
   try {
-    return (window.localStorage.getItem(GAS_USERS_URL_KEY) ?? '').trim();
+    const saved = (window.localStorage.getItem(GAS_USERS_URL_KEY) ?? '').trim();
+    if (isValidGasExecUrl(saved)) return saved;
   } catch {
-    return '';
+    // Ignore storage errors
   }
+  const envUrl = getEnvGasExecUrl();
+  if (envUrl) return envUrl;
+  return DEFAULT_GAS_EXEC_URL;
 }
 
 export function writeGasUsersUrl(url: string): void {
@@ -88,6 +102,15 @@ interface GasResponse {
   rawAuditTab?: string;
   routedFiles?: string[];
   routeErrors?: Array<{ fileKey: string; reason: string }>;
+  mode?: string;
+  totalFiles?: number;
+  startIndex?: number;
+  processed?: number;
+  nextIndex?: number;
+  done?: boolean;
+  cleared?: string[];
+  errors?: Array<{ fileKey: string; reason: string }>;
+  controlCleared?: boolean;
 }
 
 async function callGasUsersApi(
@@ -208,6 +231,71 @@ export async function fetchDataChunkViaGas(
     ok: res.ok,
     error: res.error,
     content: res.content ?? '',
+  };
+}
+
+export type WipeDistributedMode = 'counts_only' | 'all_rows';
+
+export interface ClearDistributedDataResult {
+  ok: boolean;
+  error?: string;
+  mode: WipeDistributedMode;
+  totalFiles: number;
+  startIndex: number;
+  processed: number;
+  nextIndex: number;
+  done: boolean;
+  cleared: string[];
+  errors: Array<{ fileKey: string; reason: string }>;
+  controlCleared: boolean;
+}
+
+export async function clearDistributedDataViaGas(params: {
+  gasUrl: string;
+  adminEmployeeId: string;
+  adminPin: string;
+  mode: WipeDistributedMode;
+  includeControl: boolean;
+  confirmPhrase: string;
+  startIndex: number;
+  limit?: number;
+}): Promise<ClearDistributedDataResult> {
+  const res = await callGasUsersApi(params.gasUrl, {
+    action: 'clearDistributedData',
+    adminEmployeeId: normalizeKeyPart(params.adminEmployeeId),
+    adminPin: params.adminPin.trim(),
+    mode: params.mode,
+    includeControl: params.includeControl,
+    confirmPhrase: params.confirmPhrase.trim(),
+    startIndex: params.startIndex,
+    limit: params.limit ?? 10,
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error || 'Failed to clear distributed spreadsheets.',
+      mode: params.mode,
+      totalFiles: 0,
+      startIndex: params.startIndex,
+      processed: params.startIndex,
+      nextIndex: params.startIndex,
+      done: false,
+      cleared: [],
+      errors: [],
+      controlCleared: false,
+    };
+  }
+  return {
+    ok: true,
+    mode: res.mode === 'all_rows' ? 'all_rows' : 'counts_only',
+    totalFiles: Number(res.totalFiles ?? 0),
+    startIndex: Number(res.startIndex ?? params.startIndex),
+    processed: Number(res.processed ?? params.startIndex),
+    nextIndex: Number(res.nextIndex ?? params.startIndex),
+    done: Boolean(res.done),
+    cleared: Array.isArray(res.cleared) ? res.cleared : [],
+    errors: Array.isArray(res.errors) ? res.errors : [],
+    controlCleared: Boolean(res.controlCleared),
   };
 }
 

@@ -201,6 +201,9 @@ export default function App() {
   const authExpiredPauseRef = useRef(false);
   const sharedPullInFlightRef = useRef(false);
   const checkedDriveManifestKeyRef = useRef('');
+  const handleSyncPendingBatchRef = useRef<
+    ((entries: LocalCountEntry[], opts?: { silent?: boolean }) => Promise<SyncBatchResult | null>) | null
+  >(null);
 
   // Latest-state refs so debounced timers never read stale closures.
   // verifiedPinRef stays strictly in React memory (never persisted anywhere).
@@ -664,6 +667,18 @@ export default function App() {
           });
         })();
       }
+
+      // Immediately flush any pending counts once a valid operator session (or Google token) is active
+      if (employeeId && (cleanPin || tokenRef.current) && isOnlineRef.current) {
+        window.setTimeout(() => {
+          const pendingNow = localCountsRef.current.filter(
+            (c) => c.status === 'PENDING'
+          );
+          if (pendingNow.length > 0 && !syncInFlightRef.current) {
+            void handleSyncPendingBatchRef.current?.(pendingNow, { silent: true });
+          }
+        }, 400);
+      }
     },
     [runAutoPullIfNewer]
   );
@@ -745,6 +760,8 @@ export default function App() {
       localCountsRef.current = next;
       return next;
     });
+    // Auto-sync saved count immediately when online with valid PIN or Google auth
+    scheduleAutoSync('save');
   };
 
   const handleAddSyntheticTestBatch = async (entries: LocalCountEntry[]) => {
@@ -1107,8 +1124,12 @@ export default function App() {
     [clearAutoSyncTimer, handleAuthError, persistSnapshot, showNotice]
   );
 
+  useEffect(() => {
+    handleSyncPendingBatchRef.current = handleSyncPendingBatch;
+  }, [handleSyncPendingBatch]);
+
   const scheduleAutoSync = useCallback(
-    (reason: 'reconnect' | 'location_complete') => {
+    (reason: 'reconnect' | 'location_complete' | 'save') => {
       const canRunToken = Boolean(
         tokenRef.current && mappingRef.current && !authExpiredPauseRef.current
       );
@@ -1130,7 +1151,7 @@ export default function App() {
       if (pendingNow.length === 0) return;
 
       clearAutoSyncTimer();
-      const delayMs = reason === 'location_complete' ? 300 : RECONNECT_DEBOUNCE_MS;
+      const delayMs = reason === 'save' ? 800 : reason === 'location_complete' ? 300 : RECONNECT_DEBOUNCE_MS;
       autoSyncTimerRef.current = window.setTimeout(() => {
         autoSyncTimerRef.current = null;
         const stillToken = Boolean(
@@ -1281,8 +1302,11 @@ export default function App() {
     if (canSyncViaGas) {
       return t('pinOnlyAutoSyncLabel');
     }
+    if (isGasConfigured) {
+      return t('pinOnlySyncHint');
+    }
     return t('autoSyncPausedAuth');
-  }, [autoSyncStatus, canSyncViaGas, t, token]);
+  }, [autoSyncStatus, canSyncViaGas, isGasConfigured, t, token]);
 
   const navItems = useMemo(() => {
     if (verifiedOperator && verifiedRole === 'USER') {
@@ -1603,6 +1627,10 @@ export default function App() {
                 }
                 verifiedOperator={verifiedOperator}
                 verifiedRole={verifiedRole}
+                gasUrl={gasUrl}
+                hasSessionPin={hasSessionPin}
+                getSessionPin={() => verifiedPinRef.current}
+                onClearLocalQueue={handleClearAllEntries}
                 isOnline={isOnline}
                 catalogStats={catalogStats}
                 pendingCount={pendingCount}

@@ -35,6 +35,7 @@ import { CsvCatalogSection } from './pda/CsvCatalogSection';
 import { LanguageToggle } from './pda/LanguageToggle';
 import { PdaHeaderBar, PdaStatusFooter } from './pda/PdaHeaderBar';
 import { PWAInstallButton } from './pda/PWAInstallButton';
+import { ClearDistributedDataCard } from './pda/ClearDistributedDataCard';
 import { QaProvisionWizard } from './pda/QaProvisionWizard';
 import { SharedDataSyncCard } from './pda/SharedDataSyncCard';
 
@@ -47,6 +48,10 @@ interface SettingsDriveViewProps {
   expectedCount: number;
   verifiedOperator: string | null;
   verifiedRole?: UserRole | null;
+  gasUrl?: string;
+  hasSessionPin?: boolean;
+  getSessionPin?: () => string;
+  onClearLocalQueue?: () => Promise<void>;
   isOnline: boolean;
   catalogStats: CatalogStats;
   pendingCount: number;
@@ -72,6 +77,10 @@ export function SettingsDriveView({
   expectedCount,
   verifiedOperator,
   verifiedRole = null,
+  gasUrl = '',
+  hasSessionPin = false,
+  getSessionPin = () => '',
+  onClearLocalQueue = async () => undefined,
   isOnline,
   catalogStats,
   pendingCount,
@@ -394,6 +403,17 @@ export function SettingsDriveView({
           onAuthError={onAuthError}
           requestConfirm={requestConfirm}
           onSelectMappingAndBootstrap={onSelectMappingAndBootstrap}
+        />
+
+        {/* Admin-only Batched Wipe for 51 Distributed Route Sheets */}
+        <ClearDistributedDataCard
+          gasUrl={gasUrl}
+          verifiedOperator={verifiedOperator}
+          verifiedRole={verifiedRole}
+          hasSessionPin={hasSessionPin}
+          getSessionPin={getSessionPin}
+          isOnline={isOnline}
+          onClearLocalQueue={onClearLocalQueue}
         />
 
         {/* Create Isolated 4-Tab QA Spreadsheet */}

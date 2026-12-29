@@ -116,6 +116,7 @@ function doGet(e) {
         'setRole',
         'setActive',
         'deleteUser',
+        'clearDistributedData',
       ],
       headers: EXPECTED_HEADERS_,
       pinRule: '4-6 digits only',
@@ -135,17 +136,24 @@ function doPost(e) {
   }
 
   var action = String(body.action || '').trim();
-  if (action === 'login') {
-    return handleLogin_(body);
-  }
-  if (action === 'getSnapshot') {
-    return handleGetSnapshot_(body);
-  }
-  if (action === 'getDataManifest') {
-    return handleGetDataManifest_(body);
-  }
-  if (action === 'getDataChunk') {
-    return handleGetDataChunk_(body);
+  try {
+    if (action === 'login') {
+      return handleLogin_(body);
+    }
+    if (action === 'getSnapshot') {
+      return handleGetSnapshot_(body);
+    }
+    if (action === 'getDataManifest') {
+      return handleGetDataManifest_(body);
+    }
+    if (action === 'getDataChunk') {
+      return handleGetDataChunk_(body);
+    }
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: err && err.message ? String(err.message) : 'Server error.',
+    });
   }
 
   var lock = LockService.getScriptLock();
@@ -185,9 +193,16 @@ function doPost(e) {
         return handleSetActive_(body, adminAuth.employeeId);
       case 'deleteUser':
         return handleDeleteUser_(body, adminAuth.employeeId);
+      case 'clearDistributedData':
+        return handleClearDistributedData_(body);
       default:
         return jsonResponse_({ ok: false, error: 'Unknown action: ' + action });
     }
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: err && err.message ? String(err.message) : 'Server error.',
+    });
   } finally {
     lock.releaseLock();
   }
@@ -1121,4 +1136,112 @@ function handleDeleteUser_(body, actorEmpId) {
     }
   }
   return jsonResponse_({ ok: false, error: 'User not found.' });
+}
+
+function clearSpreadsheetData_(ss, mode) {
+  // Always clears Raw_Audit_Log data rows (keeps header row 1 intact).
+  var rawSheet = ss.getSheetByName(RAW_AUDIT_TAB_);
+  if (rawSheet) {
+    var rawLastRow = rawSheet.getLastRow();
+    var rawLastCol = Math.max(rawSheet.getLastColumn(), RAW_AUDIT_HEADERS_.length);
+    if (rawLastRow > 1 && rawLastCol >= 1) {
+      rawSheet.getRange(2, 1, rawLastRow - 1, rawLastCol).clearContent();
+    }
+  }
+
+  var ccSheet = ss.getSheetByName(CYCLE_COUNT_TAB_);
+  if (ccSheet) {
+    var ccLastRow = ccSheet.getLastRow();
+    var ccLastCol = Math.max(ccSheet.getLastColumn(), 36);
+    if (ccLastRow > 1) {
+      if (mode === 'all_rows') {
+        // Full Row Wipe: clears all data rows (keeps header row 1 only).
+        ccSheet.getRange(2, 1, ccLastRow - 1, ccLastCol).clearContent();
+      } else {
+        // Reset Counts Only: preserves seeded A:H On-hand rows, clears I..end (R0..R20 + summary).
+        var numClearCols = ccLastCol - 8;
+        if (numClearCols > 0) {
+          ccSheet.getRange(2, 9, ccLastRow - 1, numClearCols).clearContent();
+        }
+      }
+    }
+  }
+}
+
+function handleClearDistributedData_(body) {
+  var phrase = String(body.confirmPhrase || '').trim();
+  if (phrase !== 'DELETE') {
+    return jsonResponse_({
+      ok: false,
+      error: 'Confirmation phrase DELETE is required.',
+    });
+  }
+
+  var rawMode = String(body.mode || 'counts_only').trim().toLowerCase();
+  var mode = rawMode === 'all_rows' ? 'all_rows' : 'counts_only';
+  var includeControl = body.includeControl !== false;
+  var startIndex = Math.max(0, Math.floor(Number(body.startIndex) || 0));
+  var limit = Math.min(20, Math.max(1, Math.floor(Number(body.limit) || 10)));
+
+  var controlSs = getControlSpreadsheet_();
+  var controlId = controlSs.getId();
+  var fileIndexMap = readFileIndexMap_(controlSs);
+
+  // Build deterministic allowlisted list of unique route spreadsheets from FileIndex only.
+  var allKeys = Object.keys(fileIndexMap).sort();
+  var targets = [];
+  var seenIds = {};
+  for (var k = 0; k < allKeys.length; k++) {
+    var fKey = allKeys[k];
+    var targetId = String(fileIndexMap[fKey] || '').trim();
+    if (!targetId || targetId === controlId || seenIds[targetId]) continue;
+    seenIds[targetId] = true;
+    targets.push({ fileKey: fKey, spreadsheetId: targetId });
+  }
+
+  var controlCleared = false;
+  var errors = [];
+  if (startIndex === 0 && includeControl) {
+    try {
+      clearSpreadsheetData_(controlSs, mode);
+      controlCleared = true;
+    } catch (ctrlErr) {
+      errors.push({
+        fileKey: 'CONTROL',
+        reason: ctrlErr && ctrlErr.message ? String(ctrlErr.message) : 'Failed to clear control sheet.',
+      });
+    }
+  }
+
+  var totalFiles = targets.length;
+  var endIndex = Math.min(totalFiles, startIndex + limit);
+  var cleared = [];
+
+  for (var i = startIndex; i < endIndex; i++) {
+    var item = targets[i];
+    try {
+      var zoneSs = SpreadsheetApp.openById(item.spreadsheetId);
+      clearSpreadsheetData_(zoneSs, mode);
+      cleared.push(item.fileKey);
+    } catch (err) {
+      errors.push({
+        fileKey: item.fileKey,
+        reason: err && err.message ? String(err.message) : 'Failed to clear spreadsheet.',
+      });
+    }
+  }
+
+  var done = endIndex >= totalFiles;
+  return jsonResponse_({
+    ok: true,
+    mode: mode,
+    totalFiles: totalFiles,
+    startIndex: startIndex,
+    processed: endIndex,
+    nextIndex: endIndex,
+    done: done,
+    cleared: cleared,
+    errors: errors,
+    controlCleared: controlCleared,
+  });
 }

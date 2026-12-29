@@ -252,6 +252,37 @@ export const en = {
   sharedDataUpToDate: 'This device already has the latest data ({version}).',
   sharedDataNoPublished: 'No shared data snapshot has been published yet.',
   sharedDataAutoUpdating: 'Loading shared data ({version})...',
+
+  // Zero-Google Default Sync & Admin 51-Sheet Wipe
+  pinOnlyPrimaryBtn: 'Login with Employee ID + PIN',
+  pinOnlyDirectNote:
+    'Server connected automatically — no Google account needed on this device.',
+  googleAdminOptionalBtn: 'Admin Setup: Sign in with Google',
+  wipeCardTitle: 'Reset / Clear 51 Route Sheets',
+  wipeCardDesc:
+    'Admin-only: clears distributed data across all 51 route spreadsheets in safe batches of 10 via Apps Script. Cannot be undone.',
+  wipeModeCountsTitle: 'Reset Counts Only (Recommended)',
+  wipeModeCountsDesc:
+    'Clears Raw_Audit_Log rows and resets counted/variance columns (R0..R20 & summary) while keeping seeded On-hand items and headers.',
+  wipeModeAllTitle: 'Full Row Wipe (Clean Slate)',
+  wipeModeAllDesc:
+    'Clears all data rows in both Raw_Audit_Log and Cycle_Count across the 51 sheets (keeps header row 1 only).',
+  wipeIncludeControl: 'Also clear Control Sheet (QA_CycleCount_Control)',
+  wipeIncludeLocalQueue: 'Also clear local queue on this device',
+  wipeAdminPinLabel: 'Admin PIN (required to verify server-side)',
+  wipeConfirmLabel: 'Type DELETE to unlock wipe button',
+  wipeConfirmMismatch: 'Please type DELETE exactly to confirm.',
+  wipeNeedAdminPin: 'Enter a valid 4-6 digit Admin PIN first.',
+  wipeNeedGasUrl: 'Apps Script Web App URL is not configured.',
+  wipeStartBtn: 'Clear 51 Route Sheets',
+  wipePauseBtn: 'Pause',
+  wipeResumeBtn: 'Resume ({done}/{total})',
+  wipeResetCursorBtn: 'Reset progress cursor',
+  wipeProgressLabel: 'Cleared {done} / {total} sheets',
+  wipePausedNotice: 'Paused at {done}/{total}. Click Resume to continue.',
+  wipeSuccessNotice: 'Done! Cleared {cleared}/{total} route sheets cleanly.',
+  wipeDoneWithErrors: 'Finished: {cleared}/{total} cleared, {errors} sheet error(s).',
+  wipeFailedGeneric: 'Failed to clear distributed data. Verify Apps Script is updated to latest version.',
 } as const;
 
 export type TranslationKey = keyof typeof en;

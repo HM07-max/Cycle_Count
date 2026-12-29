@@ -254,4 +254,35 @@ export const ar: Record<TranslationKey, string> = {
   sharedDataUpToDate: 'هذا الجهاز يحتوي بالفعل على أحدث إصدار ({version}).',
   sharedDataNoPublished: 'لا توجد نسخة بيانات منشورة بعد على Google Drive.',
   sharedDataAutoUpdating: 'جارٍ تحميل الداتا المشتركة ({version})...',
+
+  // المزامنة المباشرة بدون حساب Google ومسح الـ 51 شيت (للأدمن)
+  pinOnlyPrimaryBtn: 'الدخول برمز الموظف وPIN (بدون Google)',
+  pinOnlyDirectNote:
+    'الخادم مربوط تلقائيًا — لا تحتاج أي حساب Google على هذا الجهاز للمزامنة.',
+  googleAdminOptionalBtn: 'إعدادات الأدمن: ربط حساب Google',
+  wipeCardTitle: 'مسح / تصفير بيانات الـ 51 شيت',
+  wipeCardDesc:
+    'للأدمن فقط: يمسح البيانات الموزّعة في جميع شيتات التوزيع الـ 51 على دفعات آمنة (10 ملفات في كل دفعة) عبر Apps Script. العملية غير قابلة للتراجع.',
+  wipeModeCountsTitle: 'تصفير حركات الجرد فقط (موصى به)',
+  wipeModeCountsDesc:
+    'يمسح صفوف Raw_Audit_Log ويصفّر أعمدة العد والفروقات (R0..R20 والملخص) مع إبقاء العناوين وأرصدة البداية On-hand جاهزة لجرد جديد.',
+  wipeModeAllTitle: 'مسح جميع الصفوف بالكامل',
+  wipeModeAllDesc:
+    'يمسح كل صفوف البيانات داخل Raw_Audit_Log وCycle_Count في الـ 51 شيت مع إبقاء صف العناوين فقط.',
+  wipeIncludeControl: 'مسح شيت التحكم الرئيسي أيضاً (QA_CycleCount_Control)',
+  wipeIncludeLocalQueue: 'مسح الطابور المحلي على هذا الجهاز أيضاً',
+  wipeAdminPinLabel: 'رمز PIN الخاص بالأدمن (للتحقق على الخادم)',
+  wipeConfirmLabel: 'اكتب كلمة DELETE لتفعيل زر المسح',
+  wipeConfirmMismatch: 'اكتب كلمة DELETE بالضبط للتأكيد.',
+  wipeNeedAdminPin: 'أدخل رمز PIN صحيح (4–6 أرقام) لحساب الأدمن.',
+  wipeNeedGasUrl: 'رابط Apps Script غير مضبوط.',
+  wipeStartBtn: 'مسح بيانات الـ 51 شيت',
+  wipePauseBtn: 'إيقاف مؤقت',
+  wipeResumeBtn: 'متابعة ({done}/{total})',
+  wipeResetCursorBtn: 'إعادة ضبط المؤشر',
+  wipeProgressLabel: 'تم مسح {done} / {total} شيت',
+  wipePausedNotice: 'تم الإيقاف مؤقتًا عند {done}/{total}. اضغط متابعة للإكمال.',
+  wipeSuccessNotice: 'تم بنجاح! مسح {cleared}/{total} شيت توزيع.',
+  wipeDoneWithErrors: 'انتهى: تم مسح {cleared}/{total}، وحدث {errors} خطأ.',
+  wipeFailedGeneric: 'فشل مسح البيانات الموزّعة. تأكد من تحديث ونشر آخر نسخة من Apps Script.',
 };
