@@ -25,27 +25,45 @@ const GAS_MAX_BATCH_BYTES = 100_000;
 export const DEFAULT_GAS_EXEC_URL =
   'https://script.google.com/macros/s/AKfycbxTn5u-Qs4TJmKeuAI-FmSqoEone1mV0iIZO5PUgQaw4yNSdv4eg9gFBJlTZDwOrsJpmw/exec';
 
+// Previous deployment IDs that lacked clearDistributedData / getAuditFeed.
+// Any device still storing one of these in localStorage auto-migrates transparently.
+const DEPRECATED_GAS_DEPLOYMENT_IDS = new Set([
+  'AKfycbwsQX1D5apSxt7MGFc58UoxH4dTwv4h42pw_JVKHv-tpPLbGzFKYQjrsG52z13iUdBZZA',
+]);
+
+function isDeprecatedGasExecUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  for (const oldId of DEPRECATED_GAS_DEPLOYMENT_IDS) {
+    if (trimmed.includes(oldId)) return true;
+  }
+  return false;
+}
+
 export function getEnvGasExecUrl(): string {
   const raw = String(import.meta.env.VITE_GAS_EXEC_URL ?? '').trim();
   return isValidGasExecUrl(raw) ? raw : '';
 }
 
 export function readGasUsersUrl(): string {
+  const fallback = getEnvGasExecUrl() || DEFAULT_GAS_EXEC_URL;
   try {
     const saved = (window.localStorage.getItem(GAS_USERS_URL_KEY) ?? '').trim();
+    if (saved && isDeprecatedGasExecUrl(saved)) {
+      window.localStorage.removeItem(GAS_USERS_URL_KEY);
+      return fallback;
+    }
     if (isValidGasExecUrl(saved)) return saved;
   } catch {
     // Ignore storage errors
   }
-  const envUrl = getEnvGasExecUrl();
-  if (envUrl) return envUrl;
-  return DEFAULT_GAS_EXEC_URL;
+  return fallback;
 }
 
 export function writeGasUsersUrl(url: string): void {
   const trimmed = url.trim();
   try {
-    if (!trimmed) {
+    if (!trimmed || isDeprecatedGasExecUrl(trimmed)) {
       window.localStorage.removeItem(GAS_USERS_URL_KEY);
     } else {
       window.localStorage.setItem(GAS_USERS_URL_KEY, trimmed);
