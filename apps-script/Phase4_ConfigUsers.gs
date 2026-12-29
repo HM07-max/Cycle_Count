@@ -92,7 +92,7 @@ function buildCycleCountHeaders_() {
 }
 
 function doGet(e) {
-  var action = (e && e.parameter && String(e.parameter.action || '')).toLowerCase();
+  var action = String((e && e.parameter && e.parameter.action) || '').toLowerCase();
   if (action === 'ping') {
     return jsonResponse_({
       ok: true,
