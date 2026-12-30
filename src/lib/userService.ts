@@ -23,12 +23,14 @@ const GAS_MAX_BATCH_BYTES = 100_000;
 // Built-in default Apps Script Web App URL (public endpoint, NOT a secret).
 // All actions still enforce server-side Employee ID + salted SHA-256 PIN verification.
 export const DEFAULT_GAS_EXEC_URL =
-  'https://script.google.com/macros/s/AKfycbxTn5u-Qs4TJmKeuAI-FmSqoEone1mV0iIZO5PUgQaw4yNSdv4eg9gFBJlTZDwOrsJpmw/exec';
+  'https://script.google.com/macros/s/AKfycbywA2qBgv9P2TnRdFGhd6rr-44l98Ho6k2CZOGiaXaicyks_VEFpVtqaJHbDUljxO4E0Q/exec';
 
-// Previous deployment IDs that lacked clearDistributedData / getAuditFeed.
+// Previous/retired deployment IDs.
 // Any device still storing one of these in localStorage auto-migrates transparently.
 const DEPRECATED_GAS_DEPLOYMENT_IDS = new Set([
   'AKfycbwsQX1D5apSxt7MGFc58UoxH4dTwv4h42pw_JVKHv-tpPLbGzFKYQjrsG52z13iUdBZZA',
+  'AKfycbxTn5u-Qs4TJmKeuAI-FmSqoEone1mV0iIZO5PUgQaw4yNSdv4eg9gFBJlTZDwOrsJpmw',
+  'AKfycbwUWm0u5kbs9WJJd-hV1aejjLoYmYdEL7wtB9jgFQxg4nEV2eKG8JxCE4-6lJM1b2D5gg',
 ]);
 
 function isDeprecatedGasExecUrl(url: string): boolean {

@@ -740,6 +740,31 @@ function makeCompositeKey_(loc, item, batch, lp) {
   ].join('|');
 }
 
+function canonicalKeyPart_(val) {
+  var s = normalizeKeyPart_(val);
+  if (s === 'NO-BATCH') return '';
+  if (/^\d+$/.test(s)) {
+    return s.replace(/^0+/, '') || '0';
+  }
+  return s;
+}
+
+function makeCanonicalKey_(loc, item, batch, lp) {
+  return [
+    canonicalKeyPart_(loc),
+    canonicalKeyPart_(item),
+    canonicalKeyPart_(batch),
+    canonicalKeyPart_(lp),
+  ].join('|');
+}
+
+function formatKeyColsPlainText_(sheet, startRow, numRows) {
+  if (numRows <= 0) return;
+  // Columns A (1: Item), D (4: Batch), E (5: Location), F (6: Status), G (7: LP)
+  sheet.getRange(startRow, 1, numRows, 1).setNumberFormat('@');
+  sheet.getRange(startRow, 4, numRows, 4).setNumberFormat('@');
+}
+
 function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
   if (!newAcceptedRecs || newAcceptedRecs.length === 0) return;
 
@@ -754,33 +779,72 @@ function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
 
   var totalCols = Math.max(ccSheet.getLastColumn(), expectedHeaders.length);
   var lastRow = ccSheet.getLastRow();
-  var dataRows = lastRow > 1 ? ccSheet.getRange(2, 1, lastRow - 1, totalCols).getValues() : [];
+  var existingRange = lastRow > 1 ? ccSheet.getRange(2, 1, lastRow - 1, totalCols) : null;
+  var dataRows = existingRange ? existingRange.getValues() : [];
+  var displayRows = existingRange ? existingRange.getDisplayValues() : [];
+  var initialRowCount = dataRows.length;
 
-  // Index existing rows by exact 5-part key (preserving distinct InventoryStatus rows)
-  // and fallback 4-part key.
+  // Preserve leading zeros / date-like strings by reading display text when indexing keys.
   var byExactKey = {};
   var byCompKey = {};
+  var byCanonKey = {};
   var byLocItem = {};
-  for (var i = 0; i < dataRows.length; i++) {
-    var row = dataRows[i];
-    var item = normalizeKeyPart_(row[0]);
-    var batch = normalizeKeyPart_(row[3]);
-    var loc = normalizeKeyPart_(row[4]);
-    var status = normalizeKeyPart_(row[5]);
-    var lp = normalizeKeyPart_(row[6]);
+  var byCanonLocItem = {};
+  var rowMeta = [];
+
+  function indexRow_(idx, itemRaw, batchRaw, locRaw, statusRaw, lpRaw) {
+    var item = normalizeKeyPart_(itemRaw);
+    var batch = normalizeKeyPart_(batchRaw);
+    if (batch === 'NO-BATCH') batch = '';
+    var loc = normalizeKeyPart_(locRaw);
+    var status = normalizeKeyPart_(statusRaw);
+    var lp = normalizeKeyPart_(lpRaw);
 
     var ek = makeStatusCompositeKey_(loc, item, batch, lp, status);
     var ck = makeCompositeKey_(loc, item, batch, lp);
+    var nk = makeCanonicalKey_(loc, item, batch, lp);
     var li = loc + '|' + item;
+    var cli = canonicalKeyPart_(loc) + '|' + canonicalKeyPart_(item);
 
-    byExactKey[ek] = i;
+    rowMeta[idx] = {
+      item: item,
+      batch: batch,
+      loc: loc,
+      status: status,
+      lp: lp,
+      rawItem: String(itemRaw === null || itemRaw === undefined ? '' : itemRaw).trim(),
+      rawBatch: batch === '' ? '' : String(batchRaw === null || batchRaw === undefined ? '' : batchRaw).trim(),
+      rawLoc: String(locRaw === null || locRaw === undefined ? '' : locRaw).trim(),
+      rawStatus: String(statusRaw === null || statusRaw === undefined ? '' : statusRaw).trim(),
+      rawLp: String(lpRaw === null || lpRaw === undefined ? '' : lpRaw).trim(),
+    };
+
+    if (!Object.prototype.hasOwnProperty.call(byExactKey, ek)) byExactKey[ek] = idx;
     if (!byCompKey[ck]) byCompKey[ck] = [];
-    byCompKey[ck].push(i);
+    byCompKey[ck].push(idx);
+    if (!byCanonKey[nk]) byCanonKey[nk] = [];
+    byCanonKey[nk].push(idx);
     if (!byLocItem[li]) byLocItem[li] = [];
-    byLocItem[li].push(i);
+    byLocItem[li].push(idx);
+    if (!byCanonLocItem[cli]) byCanonLocItem[cli] = [];
+    byCanonLocItem[cli].push(idx);
+  }
+
+  for (var i = 0; i < dataRows.length; i++) {
+    var dRow = displayRows[i] || dataRows[i];
+    var vRow = dataRows[i];
+    indexRow_(
+      i,
+      dRow[0] !== '' && dRow[0] !== undefined ? dRow[0] : vRow[0],
+      dRow[3] !== '' && dRow[3] !== undefined ? dRow[3] : vRow[3],
+      dRow[4] !== '' && dRow[4] !== undefined ? dRow[4] : vRow[4],
+      dRow[5] !== '' && dRow[5] !== undefined ? dRow[5] : vRow[5],
+      dRow[6] !== '' && dRow[6] !== undefined ? dRow[6] : vRow[6]
+    );
   }
 
   var modifiedIndices = {};
+  var newRowIdxMap = {};
   var newRowsToAppend = [];
   var r0TouchedLocItems = {};
 
@@ -798,23 +862,55 @@ function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
     var recLoc = normalizeKeyPart_(rec.location);
     var recItem = normalizeKeyPart_(rec.itemNumber);
     var recBatch = normalizeKeyPart_(rec.batchNumber);
+    if (recBatch === 'NO-BATCH') recBatch = '';
     var recLp = normalizeKeyPart_(rec.licensePlate);
     var recStatus = normalizeKeyPart_(rec.inventoryStatus);
 
     var exactK = makeStatusCompositeKey_(recLoc, recItem, recBatch, recLp, recStatus);
     var compK = makeCompositeKey_(recLoc, recItem, recBatch, recLp);
+    var canonK = makeCanonicalKey_(recLoc, recItem, recBatch, recLp);
     var targetIdx = -1;
 
     if (Object.prototype.hasOwnProperty.call(byExactKey, exactK)) {
       targetIdx = byExactKey[exactK];
     } else if (byCompKey[compK] && byCompKey[compK].length > 0) {
       targetIdx = byCompKey[compK][0];
+    } else if (byCanonKey[canonK] && byCanonKey[canonK].length > 0) {
+      targetIdx = byCanonKey[canonK][0];
+    } else if (rec.mode === 'REPLACE') {
+      // Safe fallback for REPLACE: if (Location, Item) has exactly one row and batch/LP do not conflict, update it in place.
+      var cliKey = canonicalKeyPart_(recLoc) + '|' + canonicalKeyPart_(recItem);
+      var candidates = byCanonLocItem[cliKey] || [];
+      if (candidates.length === 1) {
+        var candIdx = candidates[0];
+        var meta = rowMeta[candIdx];
+        var batchCompatible =
+          !recBatch ||
+          !meta.batch ||
+          canonicalKeyPart_(recBatch) === canonicalKeyPart_(meta.batch);
+        var lpCompatible =
+          !recLp ||
+          !meta.lp ||
+          canonicalKeyPart_(recLp) === canonicalKeyPart_(meta.lp);
+        if (batchCompatible && lpCompatible) {
+          targetIdx = candIdx;
+        }
+      }
     }
 
     var targetRow;
     var isNewRow = false;
     if (targetIdx >= 0) {
       targetRow = dataRows[targetIdx];
+      // Ensure key columns stay exact text strings when written back to Google Sheets
+      var existingMeta = rowMeta[targetIdx];
+      if (existingMeta) {
+        targetRow[0] = existingMeta.rawItem;
+        targetRow[3] = existingMeta.rawBatch;
+        targetRow[4] = existingMeta.rawLoc;
+        targetRow[5] = existingMeta.rawStatus;
+        targetRow[6] = existingMeta.rawLp;
+      }
     } else {
       isNewRow = true;
       targetRow = [];
@@ -829,12 +925,8 @@ function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
       targetRow[7] = 0;
       targetIdx = dataRows.length;
       dataRows.push(targetRow);
-      byExactKey[exactK] = targetIdx;
-      if (!byCompKey[compK]) byCompKey[compK] = [];
-      byCompKey[compK].push(targetIdx);
-      var newLi = recLoc + '|' + recItem;
-      if (!byLocItem[newLi]) byLocItem[newLi] = [];
-      byLocItem[newLi].push(targetIdx);
+      newRowIdxMap[targetIdx] = true;
+      indexRow_(targetIdx, recItem, recBatch, recLoc, rec.inventoryStatus || '', recLp);
     }
 
     while (targetRow.length < totalCols) targetRow.push('');
@@ -861,7 +953,7 @@ function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
 
     if (isNewRow) {
       newRowsToAppend.push(targetRow);
-    } else {
+    } else if (!newRowIdxMap[targetIdx]) {
       modifiedIndices[targetIdx] = true;
     }
   }
@@ -872,7 +964,7 @@ function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
     var indices = byLocItem[touchedKeys[tk]] || [];
     for (var j = 0; j < indices.length; j++) {
       var idx = indices[j];
-      if (idx >= lastRow - 1) continue; // Newly appended row already has R0 value
+      if (idx >= initialRowCount) continue; // Newly appended row already has R0 value
       var rowObj = dataRows[idx];
       if (rowObj[roundColBase] === '' || rowObj[roundColBase] === null || rowObj[roundColBase] === undefined) {
         rowObj[roundColBase] = 0;
@@ -906,7 +998,17 @@ function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
   var modKeys = Object.keys(modifiedIndices);
   for (var m = 0; m < modKeys.length; m++) {
     var mIdx = Number(modKeys[m]);
+    if (newRowIdxMap[mIdx]) continue;
+    var rowMetaMod = rowMeta[mIdx];
+    if (rowMetaMod) {
+      dataRows[mIdx][0] = rowMetaMod.rawItem;
+      dataRows[mIdx][3] = rowMetaMod.rawBatch;
+      dataRows[mIdx][4] = rowMetaMod.rawLoc;
+      dataRows[mIdx][5] = rowMetaMod.rawStatus;
+      dataRows[mIdx][6] = rowMetaMod.rawLp;
+    }
     recomputeSummary_(dataRows[mIdx]);
+    formatKeyColsPlainText_(ccSheet, mIdx + 2, 1);
     ccSheet.getRange(mIdx + 2, 1, 1, dataRows[mIdx].length).setValues([dataRows[mIdx]]);
   }
 
@@ -914,7 +1016,11 @@ function applyAcceptedToZoneCycleCount_(zoneSs, newAcceptedRecs) {
     for (var n = 0; n < newRowsToAppend.length; n++) {
       recomputeSummary_(newRowsToAppend[n]);
     }
-    appendRowsBulk_(ccSheet, newRowsToAppend);
+    var appendStartRow = ccSheet.getLastRow() + 1;
+    formatKeyColsPlainText_(ccSheet, appendStartRow, newRowsToAppend.length);
+    ccSheet
+      .getRange(appendStartRow, 1, newRowsToAppend.length, newRowsToAppend[0].length)
+      .setValues(newRowsToAppend);
   }
 }
 
